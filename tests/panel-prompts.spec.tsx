@@ -236,3 +236,10 @@ it('loads a version from the history without its overrides of parts this version
   await click(zh.save)
   expect(server.prompts.current.config.overrides).toEqual({ 'runtime/dispatch': dispatch })
 })
+
+it('warns about a stored team skill whose name is now a built-in one', async () => {
+  server.prompts = { ...server.prompts, reservedSkills: ['local'] }
+  at({ page: 'settings', query: { group: 'prompts' } })
+  await mount()
+  expect(text()).toContain(zh.promptReservedSkills.replace('{names}', 'local'))
+})

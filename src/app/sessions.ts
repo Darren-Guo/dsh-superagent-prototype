@@ -20,6 +20,10 @@ import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
+/** The packaged skill behind a built-in Source skill name, if the name is one. */
+export const bundledSkillFor = (name: string): { name: string; description: string; content: string; path: string } | undefined =>
+  name === 'feishu' || name === 'github' || name === 'local' ? bundledSkills[name] : undefined
+
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
@@ -317,7 +321,7 @@ export class Sessions {
     previous?.dispose()
     const disposers: (() => void)[] = []
     for (const [name, content] of this.host.prompts.skills(version.config)) {
-      const bundled = name === 'feishu' || name === 'github' || name === 'local' ? bundledSkills[name] : undefined
+      const bundled = bundledSkillFor(name)
       const body = version.config.skills[name] ?? ''
       const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
       disposers.push(scope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',

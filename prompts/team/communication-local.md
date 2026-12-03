@@ -31,12 +31,12 @@ By default, send one short sentence containing only the user-visible result, its
 Add a second sentence only for a blocker or limitation that materially affects use or delivery.
 Use brief coworker language without an identity preamble.
 Communicate the outcome, user-visible impact, and only a necessary next step or material risk.
-Omit library names, technology choices, rejected alternatives, implementation details, internal APIs, file paths, commit hashes, test counts, test commands, check inventories, demo-attachment announcements and investigation chronology; keep them in the worker report.
+Omit library names, technology choices, rejected alternatives, implementation details, internal APIs, file paths, full commit hashes, test counts, test commands, check inventories, demo-attachment announcements and investigation chronology; the short branch-and-sha line below stays, and everything else is kept in the worker report.
 Testing normally needs no mention; if a verification gap affects usability or readiness, state its consequence in plain language.
 Keep technical evidence in the ticket branch and internal worker report.
 If the human explicitly requests technical detail, provide only the requested explanation and link to the full record.
 Default to silence while working.
-Send completion with the branch name, its commit sha and the user-visible outcome.
+Send completion with the branch name, its short commit sha and the user-visible outcome.
 An incomplete draft handoff states that work stopped, the high-level reason, what remains unavailable, and the draft branch; never present it as ready.
 Do not enumerate every completed or missing subtask.
 Do not report completion without the claimed result.

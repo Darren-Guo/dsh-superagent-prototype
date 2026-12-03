@@ -64,7 +64,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
       <Hint>{t('deploymentIntro')}</Hint>
       {(problem || setup.sourceProblem) && <div className="dt-row-buttons">
         {problem && <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>}
-        {setup.sourceProblem && <Hint>{t('deploymentSourceProblem')} <SetupMessage problem={setup.sourceProblem} /></Hint>}
+        {setup.deploymentProblem && setup.sourceProblem && <Hint>{t('deploymentSourceProblem')} <SetupMessage problem={setup.sourceProblem} /></Hint>}
         {!setup.sourceProblem && <CheckSetupButton />}
       </div>}
       {showAccounts && <Section title={local ? t('deploymentLocal') : t('deploymentDerived')}

@@ -21,6 +21,13 @@ it('words every Setup problem and every place that fixes one, in both languages'
   }
 })
 
+it('fixes a refused registration by a profile change and a restart, not by Check again', () => {
+  expect(zh.deploymentSourceProblem).toContain('重启服务')
+  expect(zh.deploymentSourceProblem).not.toContain('然后重新检查')
+  expect(en.deploymentSourceProblem).toContain('restart the service')
+  expect(en.deploymentSourceProblem).not.toContain('check again')
+})
+
 it('has both languages for the local deployment and problem copy, and they differ', () => {
   for (const key of LOCAL_KEYS) {
     expect(zh[key], key).toBeTruthy()

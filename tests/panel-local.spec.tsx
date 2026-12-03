@@ -43,7 +43,7 @@ it('shows a refused Source registration apart from a failed deployment check', a
   expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
 })
 
-it('keeps a refused registration a hint on the Deployment page, with no Check again button', async () => {
+it('keeps a refused registration off the Deployment page and fires no Check again, showing it on the overview', async () => {
   goLocal()
   const refused = problemOf('githubSourceInLocalMode')
   // Only the registration: setup itself resolved, so there is no deploymentProblem.
@@ -54,9 +54,9 @@ it('keeps a refused registration a hint on the Deployment page, with no Check ag
   expect(text()).not.toContain(zh.problemSetup)
   at({ page: 'settings', query: { group: 'deployment' } })
   await remount()
-  // The registration is a hint on the Deployment page, never its main (lead) failure.
-  expect(text()).toContain(zh.deploymentSourceProblem)
-  expect(text()).not.toContain(zh.problemSetup)
+  // A registration alone is not the Deployment page's problem: the overview row is its place; no hint and no Check again.
+  expect(text()).not.toContain(zh.deploymentSourceProblem)
+  expect(text()).not.toContain(zh['setup.githubSourceInLocalMode'])
   expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
 })
 

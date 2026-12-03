@@ -455,7 +455,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/local-request.spec.ts` | `LocalRequests.submit`: accepted, delivered, queued and duplicate outcomes, a retried request, the not-admissible refusal and an incomplete setup |
 | `tests/local-tools.spec.ts` | `orchestrator_request` registered in local mode only, the Eval read schema without file or directory locally, and worker tools without a GitHub context |
 | `tests/local-hub.spec.ts` | The local entry end to end on a real bare hub: request to ticket, duplicate retry and restart, delivery of a follow-up, the prepared directory, the completed ending and the failing gh shim |
-| `tests/local-prompts.spec.ts` | The local prompt set: cold-start local team text, local parts and skills with no remote words, one part set per mode, and byte-identical GitHub compose |
+| `tests/local-prompts.spec.ts` | The local prompt set: cold-start local team text, role-specific handoff, local parts and skills with no remote words, one part set per mode, skill-name collisions, the local skill metadata, and GitHub compose against a checked-in baseline snapshot |
 | `tests/local-locales.spec.ts` | Copy for every Setup problem and place, the local deployment and problem copy in both languages, and the model-facing word ban in local prompts and skills |
 | `tests/panel-local.spec.tsx` | Local mode on the panel: a refused Source registration shown apart from a failed deployment check with its own fix copy, an empty local configuration still rendering, and the local deployment copy in both languages |
 

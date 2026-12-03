@@ -8,6 +8,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Store } from '../src/app/store.ts'
 import { ticketStage } from '../src/core/index.ts'
 import { writeEnvironment, workerGitConfig } from '../src/infra/environment.ts'
+import { ticketEnvironment } from '../src/app/execution-environment.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { createLocalKind } from '../src/sources/local.ts'
 import { hubGit } from '../src/infra/local-git.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { testLocalDeployment } from './fixtures/deployment.ts'
@@ -180,13 +183,20 @@ describe('the real clone template', () => {
       const template = hubGit({ hub: bare, base: 'main', branchPrefix: 'ticket/' }, async () => '').prepareTemplate()
       const parent = join(directory, 'work')
       mkdirSync(parent)
+      // The environment the Executor passes to prepare: same variables, built by the same function.
+      const settings = SettingsSchema.parse({ sources: { local: { enabled: true, config: { hub: bare, upstream: '', base: 'main',
+        branchPrefix: 'ticket/', operator: 'operator', authorName: deployment.local.authorName, authorEmail: deployment.local.authorEmail } } } })
+      const sources = new SourceRegistry(() => settings)
+      sources.register(createLocalKind({ relay: () => {}, readThread: async () => ({ messages: [], body: {} }) }))
+      const variables = ticketEnvironment({ deployment, sources, settings,
+        ticket: { id: 'ticket-1', execution: { name: 'demo-ticket', directory: join(parent, 'demo-ticket'), assignment: '' } } as never })
       const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: workerGitConfig(stateDir), GIT_CONFIG_NOSYSTEM: '1', GIT_ASKPASS: '', GIT_TERMINAL_PROMPT: '0',
-        DSH_SUPERAGENT_LOCAL_HUB: bare, DSH_SUPERAGENT_LOCAL_BASE: 'main', DSH_SUPERAGENT_LOCAL_BRANCH_PREFIX: 'ticket/',
-        DSH_SUPERAGENT_NAME: 'demo-ticket' }
+        ...Object.fromEntries(variables.map(variable => [variable.key, variable.value])) }
       await exec('sh', ['-c', template], { cwd: parent, env })
       const ticket = join(parent, 'demo-ticket')
       expect(existsSync(ticket)).toBe(true)
       expect((await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ticket, env })).stdout.trim()).toBe('ticket/demo-ticket')
+      expect((await exec('git', ['config', '--get', 'user.email'], { cwd: ticket, env })).stdout.trim()).toBe(deployment.local.authorEmail)
       writeFileSync(join(ticket, 'CHANGE.md'), 'a local change\n')
       await exec('git', ['add', '.'], { cwd: ticket, env })
       await exec('git', ['commit', '-qm', 'Add a change'], { cwd: ticket, env })

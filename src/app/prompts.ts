@@ -69,8 +69,8 @@ export function builtInParts(mode: DeploymentMode = 'github'): Readonly<Record<P
     'runtime/dispatch': { roles: MAIN, text: `## dispatch\n${local ? localGuides.dispatch : guides.dispatch}` },
     'runtime/work': { roles: WORKER, text: `## work\n${local ? localGuides.work : guides.work}` },
     'runtime/admission': { roles: MAIN, text: local ? localAdmissionPolicy : mainAdmissionPolicy },
-    'runtime/handoff/orchestrator': { roles: MAIN, text: local ? localHandoffPolicy : handoffPolicy('orchestrator') },
-    'runtime/handoff/worker': { roles: WORKER, text: local ? localHandoffPolicy : handoffPolicy('worker') },
+    'runtime/handoff/orchestrator': { roles: MAIN, text: local ? localHandoffPolicy('orchestrator') : handoffPolicy('orchestrator') },
+    'runtime/handoff/worker': { roles: WORKER, text: local ? localHandoffPolicy('worker') : handoffPolicy('worker') },
     'runtime/environment': { roles: BOTH, text: `${ENVIRONMENT_HEADING}\n{variables}`, placeholders: ['{variables}'] },
     'runtime/policy': { roles: MAIN, text: `${POLICY_HEAD} The enabled rules, by name and id:\n{rules}`, placeholders: ['{version}', '{mode}', '{rules}'] },
     'runtime/policy/none': { roles: MAIN, text: `${POLICY_HEAD} No rule is enabled: a proactive candidate can only be ignored.`,
@@ -134,7 +134,9 @@ export function composePrompt(config: PromptConfig, role: Role, environment?: st
   return promptParts(config, role, environment, policy, mode).map(part => part.text).join('\n\n')
 }
 export function composeSkill(config: PromptConfig, name: string, mode: DeploymentMode = 'github'): string {
-  return name === 'feishu' || name === 'github' || name === 'local' ? builtIn(config, `skill/${name}` as PartKey, mode) : config.skills[name] ?? ''
+  // `local` is a built-in only in local mode; in GitHub mode it is still a team skill name, kept as its team text.
+  const source = name === 'feishu' || name === 'github' || (name === 'local' && mode === 'local')
+  return source ? builtIn(config, `skill/${name}` as PartKey, mode) : config.skills[name] ?? ''
 }
 
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */
@@ -156,8 +158,15 @@ export class Prompts {
   }
   /** The default configuration of this installation's mode: team sections by mode, and no team skills. */
   defaults(): PromptConfig { return { ...(this.mode() === 'local' ? localTeamDefaults : teamDefaults), skills: {} } }
-  /** The built-in parts of this installation's mode, by key. */
-  parts(): Readonly<Record<PartKey, BuiltInPart>> { return builtInParts(this.mode()) }
+  /** The built-in parts of this installation's mode, by key, without the skills this mode does not register. */
+  parts(): Readonly<Record<PartKey, BuiltInPart>> {
+    const inactive = this.mode() === 'local' ? 'skill/github' : 'skill/local'
+    return Object.fromEntries(Object.entries(builtInParts(this.mode())).filter(([key]) => key !== inactive)) as Record<PartKey, BuiltInPart>
+  }
+  /** Team skills whose names collide with a built-in skill; they cannot be registered under that name and should be renamed. */
+  reservedSkillNames(config: PromptConfig): string[] {
+    return Object.keys(config.skills).filter(name => Object.hasOwn(sourceSkills, name))
+  }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {
     return composePrompt(config, role, environmentSection(config, variables, this.mode()),
@@ -166,8 +175,10 @@ export class Prompts {
   /** Returns skills to register in every Session: built-in Source skills (`feishu` only when a Feishu bot is configured) followed by team skills. */
   skills(config: PromptConfig): [string, string][] {
     const sources = this.mode() === 'local' ? ['local'] : ['github']
-    return [...this.feishu() ? ['feishu'] : [], ...sources, ...Object.keys(config.skills)]
-      .map(name => [name, composeSkill(config, name, this.mode())])
+    const builtins = [...this.feishu() ? ['feishu'] : [], ...sources]
+    // A team skill named after a built-in one was rejected on save; on an older stored config the built-in wins and is reported.
+    const team = Object.keys(config.skills).filter(name => !builtins.includes(name))
+    return [...builtins, ...team].map(name => [name, composeSkill(config, name, this.mode())])
   }
   current(): PromptVersion {
     const revision = this.versions.revision()

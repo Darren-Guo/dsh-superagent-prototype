@@ -1,5 +1,5 @@
 /** Tests the local prompt set: cold-start defaults, per-mode parts and skills, and byte-identical GitHub output. */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -8,18 +8,25 @@ import { Prompts, builtInParts, composePrompt, defaultPrompts, environmentSectio
 import { bundledSkills, promptFile } from '../src/app/skill-files.ts'
 import { sourceSkills } from '../src/app/context.ts'
 import { localTeamDefaults } from '../src/app/context-local.ts'
+import { bundledSkillFor } from '../src/app/sessions.ts'
 import type { Variable } from '../src/app/execution-environment.ts'
 
 // The words local mode must not teach: a remote account, review requests, its CLI, or landing upstream.
 const BANNED = /github|pull request|\bPRs?\b|\bgh \b|merge/i
 const variables = (): Variable[] => [{ key: 'DSH_SUPERAGENT_LOCAL_HUB', value: '/srv/project.git', description: { zh: 'hub', en: 'The hub' }, owner: 'local' }]
+
 function withStore<T>(body: (store: Store) => T): T {
   const dir = mkdtempSync(join(tmpdir(), 'local-prompts-'))
   const store = new Store(join(dir, 'db'))
   try { return body(store) } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 }
+// The input the checked-in GitHub compose snapshot was rendered with at the baseline commit.
+const baselineVariables = (): Variable[] => [{ key: 'DSH_SUPERAGENT_GITHUB_REPOSITORY', value: 'acme/widgets',
+  description: { zh: '仓库', en: 'The repository' }, owner: 'github' }]
+const baselineSnapshot = (): { orchestrator: string; worker: string } =>
+  JSON.parse(readFileSync(new URL('./fixtures/github-compose.json', import.meta.url), 'utf8')) as { orchestrator: string; worker: string }
 const local = (store: Store, feishu = false) => new Prompts(store, () => 100000, variables, () => feishu, () => 'local')
-const github = (store: Store, feishu = false) => new Prompts(store, () => 100000, variables, () => feishu, () => 'github')
+const github = (store: Store, feishu = false) => new Prompts(store, () => 100000, baselineVariables, () => feishu, () => 'github')
 
 it('cold-starts local mode on the local team text and composes both roles without remote words', () => {
   withStore(store => {
@@ -53,20 +60,65 @@ it('registers the local skill and the Feishu skill when configured, never the re
   })
 })
 
-it('keeps the GitHub compose and its skills byte-identical to the module defaults', () => {
+it('keeps the GitHub compose byte-identical to the checked-in baseline snapshot', () => {
   withStore(store => {
     const prompts = github(store, true)
     const config = defaultPrompts()
     expect(prompts.current().config).toEqual(config)
-    const environment = environmentSection(config, variables())
+    // Compared with output rendered at the pre-P3 baseline (fa7e6aa), not with this build's own module defaults.
+    const snapshot = baselineSnapshot()
+    expect(prompts.compose(config, 'orchestrator')).toBe(snapshot.orchestrator)
+    expect(prompts.compose(config, 'worker')).toBe(snapshot.worker)
+    const environment = environmentSection(config, baselineVariables())
     const policy = policySection(store.settings(), config)
-    expect(prompts.compose(config, 'orchestrator')).toBe(composePrompt(config, 'orchestrator', environment, policy))
-    expect(prompts.compose(config, 'worker')).toBe(composePrompt(config, 'worker', environment))
-    expect(prompts.compose(config, 'orchestrator')).toContain(promptFile('orchestrator'))
+    expect(snapshot.orchestrator).toBe(composePrompt(config, 'orchestrator', environment, policy))
     const skills = new Map(prompts.skills(config))
     expect([...skills.keys()]).toEqual(['feishu', 'github'])
     expect(skills.get('github')).toContain(promptFile('cli-github'))
   })
+})
+
+it('gives each role its own handoff text without the other role\'s tools', () => {
+  withStore(store => {
+    const prompts = local(store)
+    const config = prompts.current().config
+    const orchestrator = prompts.compose(config, 'orchestrator')
+    const worker = prompts.compose(config, 'worker')
+    expect(orchestrator).toContain(promptFile('handoff-local-orchestrator'))
+    expect(worker).toContain(promptFile('handoff-local-worker'))
+    expect(orchestrator).not.toContain('orchestrator_report')
+    expect(worker).not.toContain('orchestrator_reply')
+    expect(promptFile('handoff-local-orchestrator')).not.toBe(promptFile('handoff-local-worker'))
+  })
+})
+
+it('keeps an older team skill named local in GitHub mode and reports it as reserved in local mode', () => {
+  withStore(store => {
+    const config = { ...defaultPrompts(), skills: { local: 'Our own local notes.' } }
+    const onGithub = github(store)
+    expect(new Map(onGithub.skills(config)).get('local')).toBe('Our own local notes.')
+    expect(onGithub.reservedSkillNames(config)).toEqual(['local'])
+    const onLocal = local(store)
+    expect(new Map(onLocal.skills(config)).get('local')).toBe(sourceSkills.local)
+    expect(onLocal.reservedSkillNames(config)).toEqual(['local'])
+  })
+})
+
+it('shows only the skill parts the current mode registers', () => {
+  withStore(store => {
+    expect(Object.keys(local(store).parts())).not.toContain('skill/github')
+    expect(Object.keys(local(store).parts())).toContain('skill/local')
+    expect(Object.keys(github(store).parts())).not.toContain('skill/local')
+    expect(Object.keys(github(store).parts())).toContain('skill/github')
+  })
+})
+
+it('looks up the local skill metadata used at registration, with the same shape as GitHub\'s', () => {
+  const localMeta = bundledSkillFor('local')
+  expect(localMeta).toMatchObject({ name: 'local', description: expect.stringContaining('local'),
+    path: expect.stringContaining('/skills/dsh-superagent-local/SKILL.md') })
+  expect(bundledSkillFor('missing')).toBeUndefined()
+  expect(Object.keys(localMeta!).sort()).toEqual(Object.keys(bundledSkillFor('github')!).sort())
 })
 
 it('keeps one built-in part set per mode, so rendering both modes in one process stays correct', () => {
@@ -76,7 +128,8 @@ it('keeps one built-in part set per mode, so rendering both modes in one process
   expect(builtInParts('local')['runtime/work'].text).toBe(localWork)
   expect(builtInParts('local')['runtime/admission'].text).toBe(promptFile('admission-local'))
   expect(builtInParts('github')['runtime/admission'].text).toBe(promptFile('admission'))
-  expect(builtInParts('local')['runtime/handoff/orchestrator'].text).toBe(promptFile('handoff-local'))
+  expect(builtInParts('local')['runtime/handoff/orchestrator'].text).toBe(promptFile('handoff-local-orchestrator'))
+  expect(builtInParts('local')['runtime/handoff/worker'].text).toBe(promptFile('handoff-local-worker'))
 })
 
 it('reads the local parts through promptParts with the generated sections filled', () => {

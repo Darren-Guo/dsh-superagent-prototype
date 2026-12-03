@@ -10,8 +10,8 @@ export const localGuides: Readonly<Record<string, string>> = Object.fromEntries(
   .map(name => [name, promptFile(`${name}-local`)]))
 /** The local admission policy: proactive candidates are assessed from the thread only, with no repository to read. */
 export const localAdmissionPolicy = promptFile('admission-local')
-/** The local handoff contract shared by both roles. */
-export const localHandoffPolicy = promptFile('handoff-local')
+/** The local handoff contract, by role: each file names only the tools that role has. */
+export const localHandoffPolicy = (role: 'orchestrator' | 'worker'): string => promptFile(`handoff-local-${role}`)
 /** Default text of the team-editable sections in local mode, which delivers to the local hub. */
 export const localTeamDefaults = {
   communication: promptFile('team/communication-local'), scope: promptFile('team/scope-local'), delivery: promptFile('team/delivery-local'),

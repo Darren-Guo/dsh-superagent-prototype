@@ -69,7 +69,9 @@ it('lists in prompts the built-in parts whose text changed since the team overro
     text += page.text; offset = page.next_offset
   }
   const defaults = JSON.parse(text) as { parts: Record<string, string> }
-  expect(defaults.parts).toEqual(Object.fromEntries(Object.entries(builtInParts()).map(([key, part]) => [key, part.text])))
+  // GitHub mode does not register the local skill, so its part is not in this mode's built-in table.
+  const parts = Object.fromEntries(Object.entries(builtInParts()).filter(([key]) => key !== 'skill/local').map(([key, part]) => [key, part.text]))
+  expect(defaults.parts).toEqual(parts)
 })
 
 it('saves with the prompt save tool an override without its base, refuses a part no version has, and drops a removed one read back', async () => {

@@ -124,7 +124,7 @@ C25 决定本地工单的终止态：无 follows 的 ready 报告结束为 `comp
 
 ### 3.3 模块划分
 
-新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 33 个既有文件（22 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
+新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
 
 ```
 入口             src/app/tools/main.ts        新增 orchestrator_request；eval 读取按 mode 收窄
@@ -135,7 +135,8 @@ Source           src/sources/local.ts          kind、Trigger 构造、scope、p
 部署             src/deployment.ts             mode、单一 Deployment、LocalHub、LocalConfigSchema、resolveLocal、githubDeployment()
                  src/index.ts                  读 config.mode 传给 Runtime（Machine 不加字段）
                  src/setup.ts                  本地模式错误码与 place
-                 src/app/setup.ts              按 mode 分派 resolve 与 checkAccounts；GitHub 源误启用断言
+                 src/app/setup.ts              按 mode 分派 resolve 与 checkAccounts
+                 src/sources/registry.ts       构造参数加可选 guard；register 前置守卫
                  src/infra/environment.ts      按 mode 写/校验 worker git 环境
                  src/sources/github.ts         environment/facts 按 mode 收窄；十处读取走 githubDeployment()
                  src/sources/github-pull.ts    三个签名改成 GithubDeployment
@@ -229,7 +230,7 @@ B 只需要三样东西，A 的实现把它们拆干净就能复用：
 
 ### 5.2 配置项
 
-配置放在本地 Source 实例上（`settings.sources.local.config`），与「GitHub 仓库写在 GitHub Source 上」一致，面板可改，改完按 `SETUP_FIELDS` 触发重启（`src/app/setup.ts:18` `setupChanged`）。
+配置放在本地 Source 实例上（`settings.sources.local.config`），与「GitHub 仓库写在 GitHub Source 上」一致，面板可改，改完按 `SETUP_FIELDS` 触发重启（`src/app/setup.ts` 的 `setupChanged`）。
 
 ```ts
 // src/deployment.ts
@@ -562,16 +563,19 @@ GitHub-only 的读取点按 §7.6 的表改成 `githubDeployment(this.deployment
 | 是裸仓 | `git --git-dir=<hub> rev-parse --is-bare-repository` 输出 `true` | `localHubNotBare` |
 | `base` 分支存在 | `git --git-dir=<hub> rev-parse --verify refs/heads/<base>` | `localBaseMissing` |
 | `operator` 可解析 | 配置为空时取 `os.userInfo().username` | `localOperatorUnset` |
-| `authorEmail` 形似地址 | 含 `@` 且无空格 | `localAuthorInvalid` |
+| `authorName`/`authorEmail` 含 `\0`、`\r`、`\n` 或 `]` | 字符串检查，在写 `worker-gitconfig` 之前 | `localAuthorInvalid` |
+| `authorEmail` 形似地址 | 含 `@` 且无空白 | `localAuthorInvalid` |
 
-新增 9 个错误码（上表 7 个加 `localEnvironmentWrong`、`githubSourceInLocalMode`）要同步 `src/setup.ts:5` 的 `SETUP_PROBLEMS`、`SetupPlace` 增加 `'local'`，以及 `src/client/locales.ts` 的 `setup.<code>` 与 `problemSetupFix.local`（C27）。`tests/locales.spec.ts` 目前不覆盖 `SETUP_PROBLEMS`，所以另加一条测试（§11.1），不能只靠现有检查（C16、P2-1）。
+上表 8 行检查用到 7 个错误码，加 `localEnvironmentWrong`、`githubSourceInLocalMode` 共 9 个，要同步 `src/setup.ts:5` 的 `SETUP_PROBLEMS`、`SetupPlace` 增加 `'local'`，以及 `src/client/locales.ts` 的 `setup.<code>` 与 `problemSetupFix.local`（C27）。`tests/locales.spec.ts` 目前不覆盖 `SETUP_PROBLEMS`，所以另加一条测试（§11.1），不能只靠现有检查（C16、P2-1）。`localAuthorInvalid` 的英文文案把作者名与邮箱分开说，覆盖 name/email 两种情况；中文词条当前只提邮箱，客户端那笔补，本次改动不碰 client。
 
 GitHub 模式的错误码与顺序一字不改：`resolveDeployment` 的 GitHub 路径就是把 v1 的函数体改名为 `resolveGithub`，`repositoryUnset`、`agentCli*`、`repository*` 的抛出条件与顺序照旧。
 
-**GitHub Source 在本地模式的处理（P0-2）。** 机制二选一，本设计选「profile 显式禁用 + 启动断言」：
+**GitHub Source 在本地模式的处理（P0-2）。** 机制是「profile 显式禁用 + 注册期守卫」：
 
 - `cordis.patch.yml` 不改（bundle 面零改动，§10）。本地安装的 profile 配置里，`dsh-superagent-github` 那一行显式写 `disabled: true`。`examples/profile.cordis.patch.yml` 增加一份本地模式示例，把这一行与 `mode: local` 一起写出来。
-- 插件启动时加一条断言：`mode === 'local'` 且 GitHub Source 的 kind 已安装并启用 → 抛 `SetupError('githubSourceInLocalMode')`，place 为 `'local'`。判定通过 `SetupHost` 新增的 `sources.installed(id): boolean` 依赖（由 `Runtime` 注入）与 `settings.sources.github?.enabled`。这样忘记禁用的人会在部署页看到一条明确的问题，而不是等到第一次模型请求时炸。
+- 守卫落在 `SourceRegistry.register()`：构造函数新增一个可选的第 4 个参数（默认放行），`register` 在 kind 生效前调用它；守卫拿到的 instance 就是 registry 自己 `resolve()` 出来的那份（`enabled = parsed.success && (stored?.enabled ?? true)`），与 `scope()` 读的是同一套启用规则。`Runtime` 注入的守卫在 `mode === 'local'` 且 GitHub kind 启用时拒绝注册，并记录 `SetupProblem('githubSourceInLocalMode')`；问题经 `Runtime.setupProblem` 与 `GET state.setup.problem` 出现在部署页。
+- 落点不能放在 `Setup.resolve()`：它在 Runtime 构造的同步段里跑，早于兄弟插件注册 kind，恒不可达；修复前那条「启动断言」就是这么落空的（P0-1 修复笔）。
+- 判定规则：没有 GitHub 设置块时按默认启用，要拒绝并记问题；`enabled:false` 与解析失败被降为未启用的坏 config 都正常注册、不报问题；注册期只判一次，切换模式要重启。
 - 为什么不选「`github.ts` 的 `apply`/`watch` 按 mode 守卫」：那需要插件读到 `mode`，而 `SourceHost`（`src/sources/host.ts:23`）没有 mode；要么扩 `SourceHost` 接口（违反 §13.3 的零改动承诺），要么在插件里从 `deployment` 猜（setup 完成前 `deployment` getter 会抛）。profile 禁用把「装不装」交给安装配置，插件代码不用知道 mode。
 
 无论选哪条，C18 的两处读取都要按 mode 收窄，作为第二道保护：`githubKind.environment.values` 与 `facts` 在 `deployment.mode !== 'github'` 时返回空对象（`src/sources/github.ts:100` 至 `:108`）。这样即使有人漏配 profile，也不会在主会话请求或面板渲染时 `TypeError`。
@@ -911,7 +915,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | 提示词 | `context.ts` 常量不变；模块级 `defaultPrompts()`/`builtInParts()` 默认 mode 为 `github`，GitHub 模式 compose 逐字不变；`tests/prompts.spec.ts` 的段名与内置文本断言不改 | compose 快照 + `tests/prompts.spec.ts` 不改而绿 |
 | 数据 | 新表、新 KV 命名空间都不用；本地模式数据只在本地模式产生 | 不迁移 |
 | bundle | 仓库的 `cordis.patch.yml` 不改，本地 kind 不进 bundle | `tests/bundle-patch.spec.ts` 不改 |
-| GitHub 源误启用 | 本地模式下若 GitHub Source 仍启用，Setup 报 `githubSourceInLocalMode` | 新增断言测试 |
+| GitHub 源误启用 | 本地模式下 GitHub kind 在注册期被拒绝注册，并记录 `SetupProblem(githubSourceInLocalMode)`，部署页可见；kind 不注册，所以没有每轮红健康 | 真实 host 注册顺序四情形：无设置块（按默认启用）拒绝并出现在 `GET state.setup.problem`、`enabled:false` 注册、坏 config 降级后注册、完全不加载 GitHub 插件无问题 |
 
 不能保证的三件事，写在这里而不是藏起来：
 
@@ -932,11 +936,12 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | Gate 通过 | 用 `settingsPolicy`（`src/policy.ts:167`）求值：强度 explicit、`basis.via === 'addressed'`；允许名单为空时不可受理且 reason 为 `not_a_member` | 允许名单为空时错误地受理 |
 | `LocalRequests.submit` | 5 种状态各一条：accepted、delivered（追问）、queued（accept:false）、duplicate、拒绝（不在名单时 `notAdmissible` 被译成人话） | 删 accept 分支，accepted 用例红 |
 | 追问不接单 | 先 accept 一条，再用同 thread 加新内容投递，断言 `delivered` 且 `ticket_id` 是原工单 | 去掉 `followupOwners` 判断，`engine.decide` 抛 `workerDecides`（`src/core/part.ts:34`），用例红 |
-| `resolveLocal` 边界 | 7 个配置检查分支各一条（`localHubUnset` 到 `localAuthorInvalid`）；另外空 config 时 `LocalConfigSchema.parse({})` 成功、`SourceRegistry.resolve` 不抛（P0-1） | `hub` 改回必填后，空 config 用例红 |
+| `resolveLocal` 边界 | 8 个配置检查分支各一条（`localHubUnset` 到 `localAuthorInvalid`），其中 author 含三条：`authorName` 带换行、`authorName` 带 `]`、`authorEmail` 带换行；另外空 config 时 `LocalConfigSchema.parse({})` 成功、`SourceRegistry.resolve` 不抛（P0-1） | `hub` 改回必填后，空 config 用例红；放宽 author 检查则三条红 |
 | 空 settings 面板接口 | `GET state`、`GET sources` 在 `settings.sources` 为空、本地 kind 已注册时不抛错（P0-1） | 不修 C21 的回退路径，两个接口 500 |
 | `writeEnvironment` 本地分支 | 生成文件含 `useConfigOnly`、`[user] name`、`[user] email`、空 `[credential] helper`、LFS 段；不含 `credential.https://github.com.helper`；`gh` shim 执行返回码 1 | 留 GitHub helper 行，断言红；漏 `[user]` 段，集成里第一次 commit 失败 |
 | `verifyEnvironment` 本地分支 | 正确时通过；把 `user.email` 改成别的值后抛 `localEnvironmentWrong` | 只写检查不实现，第二条红 |
-| GitHub 源误启用断言 | `mode: local` 且 GitHub kind 已安装并启用时，`Setup.resolve` 抛 `githubSourceInLocalMode`；禁用时不抛（P0-2） | 去掉断言，误配场景静默通过 |
+| `local-git` 适配器 | `inspect`、`branchName`、`prepareTemplate('clone')`/`('worktree')`、`reviewChecks`、`baseSyncCommands`；用例用非默认的 `base: develop` 与 `branchPrefix: agent/`，硬编码 `main`/`ticket/` 的实现会红 | 模板与命令把默认值写死时，这一组红 |
+| GitHub 源误启用（注册期守卫） | `mode: local` 下按真实注册顺序四种情形：无 GitHub 设置块（registry 视为启用）被拒绝注册且 `GET state.setup.problem` 是 `githubSourceInLocalMode`；`enabled:false` 注册；坏 config 被降为未启用后注册；不加载 GitHub 插件时无问题（P0-2） | 去掉守卫后，第一种情形 kind 被注册且没有 problem，用例红 |
 | worker 工具集构造 | 无 GitHub 上下文时 `executorTools` 不抛，`pr_number` 被忽略，`orchestrator_report` 描述不含登录名（P0-3） | 保留 `host.github.deployment.github.login`，构造即抛 |
 | 提示词 compose 路径 | 冷启动 `current()`（revision 0）返回的团队三段是本地文本；`sessions.ts` 用该 config 拼出的系统提示词不含 `github`、`pull request`、`PR`、`gh `；GitHub 模式同一路径与基线快照一致（R2 P1-1） | 只改 `defaultPrompts()` 不改 `current()`，本地冷启动仍拿到 GitHub 三段，用例红 |
 | 提示词与技能按 mode 选 | 本地模式技能列表无 `github`、有 `local`；本地技能的描述与 `resourceBase` 与 GitHub 技能同形；配了 Feishu 时注册的技能正文不含 gh 用法（R2 P2-3、P2-6） | 不拆 cli，feishu 技能仍带 gh；漏 `sessions.ts` 的 bundled 判定，本地技能描述退化 |
@@ -947,7 +952,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 
 ### 11.2 集成（真实 git）
 
-用 `tests/fixtures/host.ts` 的 DSH 宿主替身，加一个本地模式启动路径。这个夹具要改三处（R2 P2-5）：「`git config … credential.https://github.com.helper`」的 mock 在本地模式下返回空（`tests/fixtures/host.ts:150` 至 `:151`）；`sources` 从固定的 `{ github, feishu }` 改成按 mode 组装（`:248`）；`runtime.sources.register(githubKind)` 改成按 mode 决定是否注册（`:254`）。本地路径也可以另写一份替身，但两套替身会让「同一宿主行为」失去对照，推荐扩这个文件。
+用 `tests/fixtures/host.ts` 的 DSH 宿主替身，加一个本地模式启动路径。夹具已经扩展（P1 修复笔）：`startRuntime(seed?, options)` 的 `options` 支持 `mode`、`kinds`（默认 `['feishu','github']`，按顺序模拟兄弟插件注册）与 `answers`（覆盖子进程 mock 的输出，本地模式的 `verifyEnvironment` 需要 `credential.https://github.com.helper` 返回空）；本地模式跳过 GitHub 模式的默认 settings 种子。守卫用例直接走真实注册顺序，不再用 `installed` 之类的替身：无 GitHub 设置块被拒、`enabled:false` 注册、坏 config 降级后注册、`kinds` 不含 github 时无问题。
 
 1. 在临时目录 `git init --bare hub.git`，推一个初始提交到 `main`（用 `tests/fixtures/git.ts:8` 的 `gitEnv` 与真实 git）。
 2. 以 `mode: local` 启动宿主，`settings.sources.local.config` 指向该裸仓，允许名单里有测试用户，作者配置为 `Local Bot <bot@local>`。
@@ -971,7 +976,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 
 ### 11.4 真假判据与负向对照
 
-每条关键测试都要做一次「删掉实现看红」的对照，把结果写进提交信息或测试注释。至少这 6 条：
+每条关键测试都要做一次「删掉实现看红」的对照，把结果写进提交信息或测试注释。至少这 8 条：
 
 1. 去掉 `addressed: 'direct'`：Gate 与 accept 用例红。
 2. 去掉 `followupOwners` 判断：追问用例红（`workerDecides`）。
@@ -979,6 +984,8 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 4. 去掉 `gh` 失败 shim：`writeEnvironment` 测里「gh 返回码 1」红。
 5. 去掉 `skills()` 的 mode 分支：本地技能列表与 compose 禁用词两条红。
 6. 去掉 `problemSetupFix.local` 词条：面板用例红。
+7. 去掉注册期守卫：本地模式下 GitHub kind 被注册且 `GET state.setup.problem` 为空，「无设置块被拒」用例红（P1 修复笔已实做一次）。
+8. 把 `authorName` 的换行检查放行：`resolveLocal` 边界里 author 那条红，且错误会晚到 `worker-gitconfig` 变成 `environmentFailed`。
 
 ### 11.5 手工验收（不进自动测试）
 
@@ -1012,13 +1019,13 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 - 交付：
   - `src/infra/local-git.ts` 与适配器单测（提交 2）。
   - `src/deployment.ts`：`Config.mode`、单一 `Deployment` 接口（可选 `repository`/`github`/`local`）、`LocalHub`（含 `baseSha`）、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`resolveDeployment` 签名不变、收窄辅助 `githubDeployment()`。
-  - `src/index.ts` 读 `config.mode` 传给 `Runtime`；`SetupHost` 加 `mode` 与 `sources.installed`；`src/app/setup.ts` 按 mode 分派 `resolve()` 与 `checkAccounts`、`githubSourceInLocalMode` 断言；`src/setup.ts` 的 place 与 9 个错误码。
+  - `src/index.ts` 读 `config.mode` 传给 `Runtime`；`SetupHost` 只加 `mode`；`Runtime` 给 `SourceRegistry` 注入按 mode 的注册期守卫，拒绝 GitHub kind 时记录 `SetupProblem(githubSourceInLocalMode)` 并经 `Runtime.setupProblem` 透出；`src/app/setup.ts` 按 mode 分派 `resolve()` 与 `checkAccounts`；`src/setup.ts` 的 place 与 9 个错误码。
   - `src/infra/environment.ts` 的本地分支（`[user]` 段、`gh` 失败 shim、`verifyEnvironment` 本地断言）。
   - `src/sources/github.ts` 的十处读取、`src/sources/github-pull.ts` 三个签名、`src/sources/github-channel.ts` 的读取、`src/infra/commands.ts` 的 getter 与 `:76`/`:85` 两处 `github.cli` 读取改成 `githubDeployment()`，让可选字段下 typecheck 通过（R2 P0-1、R3 N1）；`tests/fixtures/deployment.ts` 的 `testDeployment` 补 `mode`。
   - 词条与编译期回退（实施提交 3 的实际范围，补进清单以免对账误判）：`src/client/locales.ts` 的 10 个 setup 词条、`src/app/http.ts` 的非 GitHub `accounts`、`src/app/tools/executor.ts` 的中性文本回退、`src/sources/github-channel.ts` 的收窄。
   - 007 表补 `src/infra/local-git.ts`、`tests/local-deployment.spec.ts`、`tests/local-git.spec.ts`。
 - 不做：完整的面板改造（部署页本地四行与 `stateView` 本地事实）、提示词。
-- 验收条件：`resolveLocal` 边界、空 settings、`checkAccounts` 分派、误启用断言、`writeEnvironment`/`verifyEnvironment` 本地分支、词条覆盖各组绿；`tests/deployment.spec.ts`、`tests/environment.spec.ts` 一字未改而绿；适配器单测绿（§11.1 中对应行）；模板 B 在 P1 只验 `prepareTemplate('worktree')` 的返回文本与 §8.2 逐字一致，四条手工验收仍按 §11.5 在 P3 跑（排序不变）。
+- 验收条件：`resolveLocal` 边界、空 settings、`checkAccounts` 分派、`writeEnvironment`/`verifyEnvironment` 本地分支、词条覆盖、误启用注册期拒绝各组绿；`tests/deployment.spec.ts`、`tests/environment.spec.ts` 一字未改而绿；适配器单测绿（§11.1 中对应行）；模板 B 在 P1 只验 `prepareTemplate('worktree')` 的返回文本与 §8.2 逐字一致，四条手工验收仍按 §11.5 在 P3 跑（排序不变）。
 - 验收命令：`pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/local-git.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts`。
 
 ### P2：本地入口、启动链与面板（提交 4）
@@ -1027,7 +1034,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
   - `src/sources/local.ts`、`local-channel.ts`、`src/app/local.ts`、`orchestrator_request`、`Runtime` 注册与 `toolHost.local`、`toolHost.github` 可选。
   - 完整 P0-3 中性化：`src/app/tools/executor.ts` 的可选 `github` 上下文与 `readPull` 分支（中性文本回退已在 P1）；`src/app/assessment.ts` 的 `EvalReadSchema` 按 mode 出变体，`src/app/tools/main.ts` 用 `.omit()` 收窄（R2 P2-7 的归属）。
   - 面板：`stateView` 的 mode 与本地事实、部署页本地四行与 `deploymentLocal*` 词条（setup 词条已在 P1）；`examples/profile.cordis.patch.yml` 本地示例。
-  - 测试替身与用例：`tests/fixtures/host.ts`、`tests/panel-source.spec.tsx`、`tests/panel-deployment.spec.tsx`、`tests/panel-local.spec.tsx`、`tests/local-source.spec.ts`、`tests/local-request.spec.ts`、`tests/local-tools.spec.ts`、`tests/local-hub.spec.ts`。
+  - 测试替身与用例：`tests/panel-source.spec.tsx`、`tests/panel-deployment.spec.tsx`、`tests/panel-local.spec.tsx`、`tests/local-source.spec.ts`、`tests/local-request.spec.ts`、`tests/local-tools.spec.ts`、`tests/local-hub.spec.ts`（`tests/fixtures/host.ts` 的 `mode`/`kinds`/`answers` 已在 P1 扩展）。
   - 007 表补本阶段新增的 src 与 spec。
 - 不做：提示词本地化、hub 的真实 prepare（集成里仍用 `mkdir` 占位，真实分支在 P3）。
 - 验收条件：§11.1 里入口、幂等、worker 工具集构造、eval 读取收窄、词条覆盖各组绿；§11.2 第 1、2、3、6、7、8 条绿；§11.3 空 settings 冒烟与本地卡片绿；GitHub 模式现有测试一行未改而绿。
@@ -1077,7 +1084,8 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `tests/local-*.spec.ts`、`tests/panel-local.spec.tsx` | 1 新增 | 新用例尽量放新文件（§9.1 的提示词、入口、集成、词条） | 原样保留；上游改行为导致断言过期时，先跑上游测试再改我们的 |
 | `src/deployment.ts` | 2 为主，1 处属 3 | `Config` 加 `mode`、`SETUP_FIELDS` 加一行、加 `LocalConfigSchema`/`LocalHub`，这些是插入；`resolveDeployment` 拆出 `resolveGithub` 并保留原签名，另加 `resolveLocal`，这一处动既有函数体。按 mode 选择入口不在这里，在 `src/app/setup.ts` 与 `checkAccounts`（§7.3） | 插入按并集；`resolveDeployment` 先取上游整段移入 `resolveGithub`，原函数只剩一行转调，不重排上游行 |
 | `src/setup.ts` | 2 | `SetupPlace` 联合加 `'local'`，`SETUP_PROBLEMS` 加 9 个键 | 并集；键顺序不影响行为 |
-| `src/app/setup.ts` | 3 | `Setup.resolve()` 按 mode 选解析器、`checkAccounts` 按 block 分派、`githubSourceInLocalMode` 断言，三处都在既有函数体里 | 取上游新函数体，把三处作为外层分支或前置检查插入，GitHub 路径保留上游原文 |
+| `src/app/setup.ts` | 3 | `Setup.resolve()` 按 mode 选解析器、`checkAccounts` 按 block 分派，两处都在既有函数体里；误启用断言已移走，不在这里 | 取上游新函数体，把两处作为外层分支插入，GitHub 路径保留上游原文 |
+| `src/sources/registry.ts` | 3 | 构造函数加可选 guard 参数，`register` 在 kind 生效前调用；不传 guard 时行为与基线一致 | 取上游构造函数与 `register`，前置守卫作为生效判断的最前一行 |
 | `src/app/runtime.ts` | 2 为主，2 处属 3 | 注册本地 kind、`toolHost` 加 `local` 字段与可选 `github`、`links()` 与 `pullEndNotices` 按 mode 守卫 | 注册与字段按并集；守卫取上游行再包 if |
 | `src/app/tools/main.ts` | 3 | `MainToolsHost` 加字段、`mainTools` 加一项、`orchestrator_eval_read` 的 schema 按 mode 收窄，第三处在既有工具定义里 | 数组与字段按并集；eval 读取的 schema 先取上游再包 mode 判断 |
 | `src/app/tools/executor.ts` | 3 | `pr_number` 描述与 `readPull` 分支按 mode 中性化，`github` 上下文改可选，都在既有工具定义里 | 取上游工具定义，把描述与 `readPull` 调用包成条件 |
@@ -1126,9 +1134,9 @@ git log --format= --name-only upstream/main..HEAD -- cordis.patch.yml package.js
 
 任何一条出现文件，说明设计被实现带偏：要么改实现，要么把这条承诺正式作废并在本文档里写清。
 
-`src/sources/host.ts` 也承诺不改，是因为本设计不需要给 `SourceContext` 加投递方法：relay 走 `createLocalKind(host)` 的构造参数（§5.5）。`SourceHost` 也不加 `mode`：GitHub Source 的处置走 profile 禁用加 `SetupHost` 的依赖注入（§7.3）。
+`src/sources/host.ts` 也承诺不改，是因为本设计不需要给 `SourceContext` 加投递方法：relay 走 `createLocalKind(host)` 的构造参数（§5.5）。`SourceHost` 也不加 `mode`：GitHub Source 的处置走 profile 禁用加 Runtime 注入到 `SourceRegistry` 的注册期守卫（§7.3），守卫在 Runtime 侧拿 mode，插件代码不知道 mode。
 
-**不是承诺的文件**：`src/sources/github.ts` 改十处读取、`src/sources/github-pull.ts` 改三个签名、`src/infra/commands.ts` 改三处读取（R2 P0-1、R3 N1），`src/app/views/*` 与 `src/client/*` 要加面板分支。这几处不属于零改动承诺，写在这里避免误读。
+**不是承诺的文件**：`src/sources/github.ts` 改十处读取、`src/sources/github-pull.ts` 改三个签名、`src/infra/commands.ts` 改三处读取（R2 P0-1、R3 N1）、`src/sources/registry.ts` 加构造参数与 `register` 前置守卫（P0-1 修复笔），`src/app/views/*` 与 `src/client/*` 要加面板分支。这几处不属于零改动承诺，写在这里避免误读。
 
 三条承诺的代价：本地 kind 由 `Runtime` 构造注册，不是独立的 Cordis 插件，写法与 github、feishu 不一致；`github.ts` 的 mode 收窄改变了一个既有文件。换来的是 bundle 配置、领域核心、Source 接口都不动，GitHub 模式的安装字节不变。
 
@@ -1216,8 +1224,8 @@ src/core/*            →  不 import 任何本地 git 模块
 | --- | --- | --- | --- | --- |
 | 1 | `docs(local): local mode design v3` | 本文件 | 1 | 无代码 |
 | 2 | `feat(local): hub git adapter` | `infra/local-git.ts`、`tests/local-git.spec.ts`、007 表增量 | 1（无生产调用点） | `pnpm typecheck && pnpm vitest run tests/local-git.spec.ts tests/docs.spec.ts` |
-| 3 | `feat(setup): deployment mode and local checks` | `deployment.ts`（`mode`、单一 `Deployment`、`LocalHub`、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`githubDeployment()`）、`index.ts`、`runtime.ts`（mode 参数与 `SetupHost`）、`setup.ts`、`app/setup.ts`（分派、`checkAccounts`、断言）、`sources/github.ts` 与 `github-pull.ts` 与 `commands.ts` 的收窄、`infra/environment.ts` 本地分支；`tests/fixtures/deployment.ts`（`testDeployment` 补 `mode`）、`client/locales.ts`（10 个词条：9 个 `setup.local*` 加 `problemSetupFix.local`；`TEXT` 是字面量键类型，词条不落则 setup 码的 typecheck 过不了）、`app/http.ts`（`setupView` 在非 GitHub 模式先让 `accounts` 返回 null，否则部署页读不存在的字段）、`app/tools/executor.ts`（缺失登录名时 `pr_number` 描述用中性文本回退，构造期不再直接读必填字段）、`sources/github-channel.ts`（可选字段后读 `repository` 与登录名处编译报错，用一次 `githubDeployment()` 收窄）、测试 `local-deployment.spec.ts`；007 表增量 | 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts` |
-| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、`tests/fixtures/host.ts`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
+| 3 | `feat(setup): deployment mode and local checks` | `deployment.ts`（`mode`、单一 `Deployment`、`LocalHub`、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`githubDeployment()`）、`index.ts`、`runtime.ts`（mode 参数与 `SetupHost`、注册期守卫注入与 `SetupProblem` 透出）、`setup.ts`、`sources/registry.ts`（构造参数加可选 guard，`register` 前置守卫）、`app/setup.ts`（分派、`checkAccounts`）、`sources/github.ts` 与 `github-pull.ts` 与 `commands.ts` 的收窄、`infra/environment.ts` 本地分支；`tests/fixtures/deployment.ts`（`testDeployment` 补 `mode`）、`tests/fixtures/host.ts`（`startRuntime` 加 `mode`/`kinds`/`answers`，本地模式跳过 GitHub 种子）、`client/locales.ts`（10 个词条：9 个 `setup.local*` 加 `problemSetupFix.local`；`TEXT` 是字面量键类型，词条不落则 setup 码的 typecheck 过不了）、`app/http.ts`（`setupView` 在非 GitHub 模式先让 `accounts` 返回 null，否则部署页读不存在的字段）、`app/tools/executor.ts`（缺失登录名时 `pr_number` 描述用中性文本回退，构造期不再直接读必填字段）、`sources/github-channel.ts`（可选字段后读 `repository` 与登录名处编译报错，用一次 `githubDeployment()` 收窄）、测试 `local-deployment.spec.ts`；007 表增量 | 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts` |
+| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
 | 5 | `feat(prompts): local prompt set and skills` | 13 个提示词与技能文件、`prompts/cli.md` 拆分、`app/context-local.ts`、`app/context.ts` 一行、`app/prompts.ts`（mode 贯穿、`defaults()`/`parts()`/`current()`）、`app/http.ts`、`app/resources.ts`、`app/skill-files.ts`、`app/sessions.ts`、`executor/dsh.ts` 文案、`tests/local-prompts.spec.ts`、`tests/local-locales.spec.ts`；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-prompts.spec.ts tests/local-locales.spec.ts tests/prompts.spec.ts tests/docs.spec.ts` |
 | 6 | `docs(local): operations` | `docs/003`、`004`、`006`、`007` 的成文与最终表 | 1 + 3 | `pnpm typecheck && pnpm vitest run tests/docs.spec.ts`；P4 再跑全量 |
 
@@ -1468,7 +1476,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 
 ## 18. 改动面清单
 
-`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 33 个既有文件（22 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
+`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
 
 | 文件 | 类型 | 改什么 |
 | --- | --- | --- |
@@ -1494,12 +1502,12 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/deployment.ts` | 改 | `Config.mode`、单一 `Deployment` 接口（可选 `repository`/`github`/`local`）、`LocalHub`（含 `baseSha`）、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`resolveDeployment` 签名保留、`SETUP_FIELDS.local` |
 | `src/index.ts` | 改 | 读 `config.mode` 传给 `Runtime`（`Machine` 不加字段，C28、R2 P1-4） |
 | `src/setup.ts` | 改 | `SetupPlace` 加 `'local'`；`SETUP_PROBLEMS` 加 9 个码 |
-| `src/app/setup.ts` | 改 | `resolve()` 按 mode 选解析器；`checkAccounts` 按 block 分派；`githubSourceInLocalMode` 断言；`SetupHost` 加 `mode` 与 `sources.installed` |
+| `src/app/setup.ts` | 改 | `resolve()` 按 mode 选解析器；`checkAccounts` 按 block 分派；`SetupHost` 只加 `mode`（断言已移到注册期守卫） |
 | `src/infra/environment.ts` | 改 | `writeEnvironment` 本地分支（`[user] name/email`、空 helper、失败 gh shim、中性提示语）；`verifyEnvironment` 本地分支 |
 | `src/sources/github.ts` | 改 | `environment`/`facts` 按 mode 收窄，十处读取改走 `githubDeployment()`（§7.6、R2 P0-1） |
 | `src/sources/github-pull.ts` | 改 | 三个函数入参改成 `GithubDeployment`（R2 P0-1） |
 | `src/infra/commands.ts` | 改 | `repository` getter 与 `:76`、`:85` 的 `deployment.github.cli` 改走 `githubDeployment()`（R2 P0-1、R3 N1） |
-| `src/app/runtime.ts` | 改 | mode 构造参数；本地 kind 注册；`toolHost.local`；`toolHost.github` 可选；`links()` 与 `pullEndNotices` 守卫；`SetupHost.sources` 注入 |
+| `src/app/runtime.ts` | 改 | mode 构造参数；本地 kind 注册；给 `SourceRegistry` 注入按 mode 的注册期守卫；`toolHost.local`；`toolHost.github` 可选；`links()` 与 `pullEndNotices` 守卫；`SetupHost.mode`；`setupProblem` 透出 |
 | `src/app/tools/main.ts` | 改 | `MainToolsHost.local`；注册 `orchestrator_request`；`orchestrator_eval_read` 用 `.omit()` 收窄 |
 | `src/app/tools/executor.ts` | 改 | 提交 3：缺失登录名时 `pr_number` 描述用中性文本回退（`:82`）；提交 4：`github` 上下文改可选、`readPull` 分支按 mode 跳过 |
 | `src/app/assessment.ts` | 改 | `EvalReadSchema` 按 mode 出变体（R2 P2-7：admission 文本不在这里） |
@@ -1513,11 +1521,12 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |
 | `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*` 等面板词条 |
 | `src/sources/github-channel.ts` | 改 | 提交 3：可选字段后读 `repository`/登录名处用 `githubDeployment()` 收窄 |
+| `src/sources/registry.ts` | 改 | 提交 3：构造函数加可选 guard，`register` 在 kind 生效前调用（P0-1 修复笔） |
 | `prompts/cli.md` | 改 | 只留通用读法，gh 用法移到 `cli-github.md`（R2 P2-3） |
 | `examples/profile.cordis.patch.yml` | 改 | 增加本地模式示例（`mode: local` + 禁用 GitHub 插件那行） |
 | `tests/local-source.spec.ts` | 新 | Trigger 映射、Gate、scope、policy、environment、threadContext |
 | `tests/local-request.spec.ts` | 新 | `LocalRequests.submit` 五态、幂等、追问、`notAdmissible` 译人话 |
-| `tests/local-deployment.spec.ts` | 新 | `resolveLocal` 边界、空 settings 面板接口、`checkAccounts` 分派、误启用断言、`writeEnvironment`/`verifyEnvironment` 本地分支 |
+| `tests/local-deployment.spec.ts` | 新 | `resolveLocal` 边界、空 settings 面板接口、`checkAccounts` 分派、误启用注册期拒绝（真实注册顺序四种情形）、`writeEnvironment`/`verifyEnvironment` 本地分支 |
 | `tests/local-git.spec.ts` | 新 | 适配器：inspect、分支名、两套模板文本、review 命令、base 同步命令 |
 | `tests/local-prompts.spec.ts` | 新 | 冷启动 `current()` 的本地默认、compose 禁用词、GitHub compose 快照、技能列表与注册形态（R2 P1-1/P2-6） |
 | `tests/local-tools.spec.ts` | 新 | worker 工具集无 GitHub 上下文构造、`pr_number` 被忽略、eval 读取按 mode 收窄、`github/…` 资源不可用 |
@@ -1525,7 +1534,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `tests/local-hub.spec.ts` | 新 | 真实裸仓集成：请求到分支、作者、追问、重启判重、`completed` 终止态、gh shim |
 | `tests/panel-local.spec.tsx` | 新 | Source 卡片七字段、部署页本地四行、空 settings 冒烟、`problemSetupFix.local` |
 | `tests/fixtures/deployment.ts` | 改 | 增加 `testLocalDeployment` 工厂；`testDeployment` 补 `mode: 'github'`（提交 3 起类型需要） |
-| `tests/fixtures/host.ts` | 改 | 本地模式启动路径、`verifyEnvironment` 的本地 mock、kind 注册按 mode（R2 P2-5） |
+| `tests/fixtures/host.ts` | 改 | 提交 3：`startRuntime` 加 `mode`/`kinds`/`answers`，本地模式跳过 GitHub 模式种子；`verifyEnvironment` 的 `answers` 让 credential helper 返回空（R2 P2-5） |
 | `tests/panel-source.spec.tsx` | 改 | 既有面板 spec 增加本地断言（R2 P2-5） |
 | `tests/panel-deployment.spec.tsx` | 改 | 既有面板 spec 增加本地断言（R2 P2-5） |
 | `docs/003-execution.md` | 改 | 补本地模式的执行与交付、工单终止态 |
@@ -1557,7 +1566,7 @@ R3 窄核（`team-logs/design-verify-R3.md`）判 v3 为 FAIL 2/5：P1-1、P1-4 
 | 编号 | 意见要点 | 处理 | 落点 |
 | --- | --- | --- | --- |
 | P0-1 | `hub` 必填使面板与 setup 先抛 ZodError，首启死锁 | 改：`hub` 默认空串，校验全部移入 `resolveLocal` 抛 `SetupError`；新增空 settings 下 `GET state`/`GET sources` 不抛错的用例；C21 写进现状约束 | §2 C21、§5.2、§7.3、§7.8、§11.1 |
-| P0-2 | GitHub Source 在本地模式仍注册，environment/facts 读 GitHub 字段抛错 | 改：选「profile 显式禁用 + `SetupHost.sources.installed` 断言 `githubSourceInLocalMode`」；`github.ts` 的 `environment`/`facts` 按 mode 收窄；bundle 面不改写死在 §7.6 与 §10 | §2 C17/C18、§7.3、§7.6、§10、§13.2 |
+| P0-2 | GitHub Source 在本地模式仍注册，environment/facts 读 GitHub 字段抛错 | 改：profile 显式禁用 + `SourceRegistry` 注册期守卫（`Runtime` 注入，按 registry 自己 `resolve()` 后的 `enabled` 判定，拒绝时记录 `githubSourceInLocalMode` 并透出部署页）；`github.ts` 的 `environment`/`facts` 按 mode 收窄；bundle 面不改写死在 §7.6 与 §10 | §2 C17/C18、§7.3、§7.6、§10、§11.1、§13.2、§15.1、§18 |
 | P0-3 | worker 工具构造时读 GitHub 登录名，本地模式必抛 | 改：`ExecutorToolsHost.github` 改可选，`pr_number` 描述与 `readPull` 分支按 mode 中性化；文件进改动面与消费点清单；新增构造不抛的单测 | §2 C19、§7.6、§11.1、§18 |
 | P0-4 | 本地提交身份未定义，第一次 commit 必失败 | 改：`LocalConfig` 加 `authorName`/`authorEmail`；`worker-gitconfig` 写 `[user] name/email`；两个环境变量供报告与提示词；集成断言作者 | §5.2、§5.8、§7.4、§7.5、§8.3、§11.1、§11.2 |
 

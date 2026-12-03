@@ -172,6 +172,10 @@ export async function resolveLocal(machine: Machine, local: unknown, probe: Prob
   if (!operator) throw new SetupError('localOperatorUnset')
   const authorName = config.authorName || operator
   const authorEmail = config.authorEmail || `${operator}@localhost`
+  // A line break would split the written `[user]` section into a broken key, and `]` and NUL cannot be carried in a value.
+  const unsafe = (value: string): boolean => /[\0\r\n\]]/.test(value)
+  if (unsafe(authorName)) throw new SetupError('localAuthorInvalid', { email: authorName })
+  if (unsafe(authorEmail)) throw new SetupError('localAuthorInvalid', { email: authorEmail })
   if (!authorEmail.includes('@') || /\s/.test(authorEmail)) throw new SetupError('localAuthorInvalid', { email: authorEmail })
   return { ...machine, mode: 'local', local: {
     hub, upstream: config.upstream, base: config.base, branchPrefix: config.branchPrefix, operator, authorName, authorEmail, baseSha } }

@@ -20,7 +20,7 @@ export const SETUP_PROBLEMS = {
   localHubNotBare: ['local', 'The local hub {hub} is not a bare repository; create it with git init --bare.'],
   localBaseMissing: ['local', 'The local hub has no branch {base}; push the upstream base branch into the hub.'],
   localOperatorUnset: ['local', 'The local operator is not set and the OS user name is empty.'],
-  localAuthorInvalid: ['local', 'The author email {email} is not an email address.'],
+  localAuthorInvalid: ['local', 'The author name or email {email} cannot be written to the git configuration.'],
   localEnvironmentWrong: ['local', 'The agent git configuration is not in local mode: {check}.'],
   githubSourceInLocalMode: ['local', 'The GitHub Source is installed and enabled in local mode; disable dsh-superagent-github in the profile configuration.'],
   feishuCliFailed: ['feishu', 'The bot lark-cli does not work.'],

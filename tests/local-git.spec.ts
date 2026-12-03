@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { hubGit, type GitRunner } from '../src/infra/local-git.ts'
 
-const config = { hub: '/srv/project.git', base: 'main', branchPrefix: 'ticket/' }
+const config = { hub: '/srv/project.git', base: 'develop', branchPrefix: 'agent/' }
 /** A fake git runner that answers by argv and records every call. */
 function fake(answer: (argv: string[]) => string | Error): { run: GitRunner; calls: { argv: string[]; cwd: string }[] } {
   const calls: { argv: string[]; cwd: string }[] = []
@@ -23,7 +23,7 @@ describe('inspecting the hub', () => {
     expect(await hubGit(config, run).inspect()).toEqual({ bare: true, baseSha: 'abc123' })
     expect(calls).toEqual([
       { argv: ['git', '--git-dir=/srv/project.git', 'rev-parse', '--is-bare-repository'], cwd: '/srv/project.git' },
-      { argv: ['git', '--git-dir=/srv/project.git', 'rev-parse', '--verify', 'refs/heads/main'], cwd: '/srv/project.git' },
+      { argv: ['git', '--git-dir=/srv/project.git', 'rev-parse', '--verify', 'refs/heads/develop'], cwd: '/srv/project.git' },
     ])
   })
   it('stops at the first answer when the hub is not bare', async () => {
@@ -43,7 +43,7 @@ describe('inspecting the hub', () => {
 
 describe('ticket branches and prepare templates', () => {
   it('names a ticket branch by prefixing its short name', () => {
-    expect(hubGit(config, fake(revision).run).branchName('t-0123456789ab')).toBe('ticket/t-0123456789ab')
+    expect(hubGit(config, fake(revision).run).branchName('t-0123456789ab')).toBe('agent/t-0123456789ab')
   })
   it('returns the clone template by default, from environment variables only', () => {
     const git = hubGit(config, fake(revision).run)
@@ -71,14 +71,14 @@ describe('ticket branches and prepare templates', () => {
 describe('commands a person runs', () => {
   it('gives every review check its command and the result that passes', () => {
     const git = hubGit(config, fake(revision).run)
-    expect(git.reviewChecks({ base: 'main', branch: 'ticket/t-1', authorName: 'Local Bot', authorEmail: 'bot@local' })).toEqual([
-      { argv: ['git', '-C', '/srv/project.git', 'merge-base', '--is-ancestor', 'main', 'ticket/t-1'],
+    expect(git.reviewChecks({ base: 'develop', branch: 'agent/t-1', authorName: 'Local Bot', authorEmail: 'bot@local' })).toEqual([
+      { argv: ['git', '-C', '/srv/project.git', 'merge-base', '--is-ancestor', 'develop', 'agent/t-1'],
         expect: 'exits 0: the branch is built on the base' },
-      { argv: ['git', '-C', '/srv/project.git', 'log', '--format=%h %s', 'main..ticket/t-1'],
+      { argv: ['git', '-C', '/srv/project.git', 'log', '--format=%h %s', 'develop..agent/t-1'],
         expect: 'only this ticket\'s commits' },
-      { argv: ['git', '-C', '/srv/project.git', 'log', '--format=%an <%ae>', 'main..ticket/t-1'],
+      { argv: ['git', '-C', '/srv/project.git', 'log', '--format=%an <%ae>', 'develop..agent/t-1'],
         expect: 'Local Bot <bot@local>' },
-      { argv: ['git', '-C', '/srv/project.git', 'diff', 'main...ticket/t-1'],
+      { argv: ['git', '-C', '/srv/project.git', 'diff', 'develop...agent/t-1'],
         expect: 'no PRIVATE KEY, ghp_, or xoxb- in the diff' },
       { argv: ['git', '-C', '/srv/project.git', 'remote', '-v'],
         expect: 'no output: the hub has no remote to push to' },
@@ -87,13 +87,13 @@ describe('commands a person runs', () => {
   it('runs no command while producing them', async () => {
     const { run, calls } = fake(revision)
     const git = hubGit(config, run)
-    git.reviewChecks({ base: 'main', branch: 'ticket/t-1', authorName: 'Local Bot', authorEmail: 'bot@local' })
+    git.reviewChecks({ base: 'develop', branch: 'agent/t-1', authorName: 'Local Bot', authorEmail: 'bot@local' })
     git.baseSyncCommands('https://example.com/project.git')
     expect(calls).toEqual([])
   })
   it('syncs the hub base with a fast-forward fetch rather than forcing', () => {
     const commands = hubGit(config, fake(revision).run).baseSyncCommands('https://example.com/project.git')
-    expect(commands).toEqual([['git', '-C', '/srv/project.git', 'fetch', 'https://example.com/project.git', 'refs/heads/main:refs/heads/main']])
+    expect(commands).toEqual([['git', '-C', '/srv/project.git', 'fetch', 'https://example.com/project.git', 'refs/heads/develop:refs/heads/develop']])
     expect(commands.flat().join(' ')).not.toContain('+refs/heads')
   })
 })

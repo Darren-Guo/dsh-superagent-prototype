@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { vi, type Mock } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { Runtime } from '../../src/app/runtime.ts'
+import type { DeploymentMode } from '../../src/deployment.ts'
 import { Store } from '../../src/app/store.ts'
 import { SettingsSchema } from '../../src/policy.ts'
 import { feishuKind, feishuTrigger } from '../../src/sources/feishu.ts'
@@ -132,7 +133,15 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
 }
 
 /** @param seed - writes to the database before the Runtime opens it, such as records an earlier version stored. */
-export async function startRuntime(seed?: (store: Store) => void) {
+export interface StartOptions {
+  /** Deployment mode of the simulated host; GitHub by default, as before this option existed. */
+  mode?: DeploymentMode
+  /** Source kinds the sibling plugins register after the runtime is ready, in this order; both by default. */
+  kinds?: readonly ('feishu' | 'github')[]
+  /** Extra answers for the subprocess fixture, keyed by argv joined with spaces; they win over the host's own answers. */
+  answers?: Record<string, string>
+}
+export async function startRuntime(seed?: (store: Store) => void, options: StartOptions = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
   const AGENT = join(directory, 'agent-gh'), BOT = join(directory, 'lark-bot')
   const repository = { default_branch: 'master', permissions: { push: true } }
@@ -158,7 +167,8 @@ export async function startRuntime(seed?: (store: Store) => void) {
     const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
     const exited = { exitCode: 0, signal: null }
     const done = argv[0] === 'sh' && hooks.prepare ? hooks.prepare.then(() => exited) : Promise.resolve(exited)
-    return { done, collected: { stdout: reader(answers[argv.join(' ')] ?? ''), stderr: reader('') } }
+    const answered = options.answers?.[argv.join(' ')] ?? answers[argv.join(' ')] ?? ''
+    return { done, collected: { stdout: reader(answered), stderr: reader('') } }
   }) }
   const agents = new Map<string, FakeAgent>()
   /** Each Session's next step, which takes the messages that wait for one. */
@@ -249,13 +259,18 @@ export async function startRuntime(seed?: (store: Store) => void) {
   seeded.saveSettings(SettingsSchema.parse({ ...seeded.settings(), sources }))
   seed?.(seeded)
   seeded.close()
-  const runtime = new Runtime(ctx, testMachine({ stateDir: directory }), vi.fn())
+  const runtime = new Runtime(ctx, testMachine({ stateDir: directory }), vi.fn(), options.mode)
   await runtime.ready
-  runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
-  const settings = runtime.store.settings()
-  runtime.store.saveSettings({ ...settings, eval: { ...settings.eval, mode: 'auto' },
-    policy: { ...settings.policy, sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } } },
-    sources: { ...sources, feishu: { enabled: true, config: { cli: BOT, chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } } } })
+  const kinds = options.kinds ?? ['feishu', 'github']
+  if (kinds.includes('feishu')) runtime.sources.register(feishuKind)
+  if (kinds.includes('github')) runtime.sources.register(githubKind)
+  // The GitHub-mode Sources, Policy and Eval settings stay out of a local-mode host, whose seed already wrote its own.
+  if ((options.mode ?? 'github') === 'github') {
+    const settings = runtime.store.settings()
+    runtime.store.saveSettings({ ...settings, eval: { ...settings.eval, mode: 'auto' },
+      policy: { ...settings.policy, sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } } },
+      sources: { ...sources, feishu: { enabled: true, config: { cli: BOT, chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } } } })
+  }
   deliveries.mockClear()
 
   /** Parsed JSON payloads delivered to `sessionId`. */

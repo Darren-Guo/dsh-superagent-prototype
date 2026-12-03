@@ -14,11 +14,15 @@ export class SourceRegistry implements SourceScope {
   private readonly kinds = new Map<string, SourceKind>()
   private readonly health = new Map<string, HealthEntry>()
   constructor(private readonly settings: () => Settings, private readonly board: Pick<HealthBoard, 'claim'> = new HealthBoard(),
-    private readonly registered: (kind: SourceKind) => () => void = () => () => {}) {}
+    private readonly registered: (kind: SourceKind) => () => void = () => () => {},
+    /** Called before a kind takes effect; a false answer refuses it, and the caller records why as a Setup problem. */
+    private readonly guard: (kind: SourceKind, instance: SourceInstance) => boolean = () => true) {}
 
   /** Registers a SourceKind, claims its health entries on HealthBoard (rejecting `sync:` prefixes owned by Settings), and returns an unregister disposer. */
   register<C extends Record<string, unknown>>(kind: SourceKind<C>): () => void {
     if (this.kinds.has(kind.kind)) throw new Error(`Source kind already registered: ${kind.kind}`)
+    // The guard sees the instance the way every other read resolves it, so it can use the same enabled rule as `scope`.
+    if (!this.guard(kind as unknown as SourceKind, this.resolve(kind as unknown as SourceKind, this.settings().sources[kind.kind]))) return () => {}
     const refused = (name: string) => new Error(`Source kind ${kind.kind} declares the health entry ${name}, which another part reports`)
     const synced = kind.health.find(name => name.startsWith('sync:'))
     if (synced) throw refused(synced)

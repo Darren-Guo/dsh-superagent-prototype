@@ -14,9 +14,11 @@ import {
 } from '../src/deployment.ts'
 import { verifyEnvironment, workerBin, workerGitConfig, writeEnvironment } from '../src/infra/environment.ts'
 import { SettingsSchema, type Settings } from '../src/policy.ts'
+import type { Store } from '../src/app/store.ts'
 import { SetupError as SetupFailure } from '../src/setup.ts'
 import { testLocalDeployment, testMachine } from './fixtures/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
+import { startRuntime } from './fixtures/host.ts'
 
 // Git subprocesses can exceed the 5s default timeout when the test suite runs in parallel.
 vi.setConfig({ testTimeout: 30_000 })
@@ -60,11 +62,30 @@ const subprocess = (config: string): SubprocessRuntime => ({
 const settingsOf = (sources: Record<string, { enabled?: boolean; config?: Record<string, unknown> }>): Settings =>
   SettingsSchema.parse({ sources })
 const machine = () => testMachine({ stateDir: dir })
-const setupFor = (mode: DeploymentMode, installed: (id: string) => boolean = () => false): Setup => new Setup({
+const setupFor = (mode: DeploymentMode): Setup => new Setup({
   context: { subprocess: subprocess(workerGitConfig(dir)), logger: { warn: () => {} } } as unknown as Context,
   machine: machine(),
-  lifetime: signal, restart: () => {}, mode, sources: { installed },
+  lifetime: signal, restart: () => {}, mode,
 })
+/** Subprocess answers for a local setup: the hub probes and the assertions `verifyEnvironment` makes. */
+const localAnswers = (bare: string, sha: string): Record<string, string> => ({
+  [`git --git-dir=${bare} rev-parse --is-bare-repository`]: 'true\n',
+  [`git --git-dir=${bare} rev-parse --verify refs/heads/main`]: `${sha}\n`,
+  'git config -z --show-origin --get-all credential.https://github.com.helper': '',
+  'git config --get user.useConfigOnly': 'true\n',
+  'git config --get user.name': 'Local Bot\n',
+  'git config --get user.email': 'bot@local\n',
+  'git config --get-regexp ^filter\\.lfs\\.': 'filter.lfs.clean git-lfs clean -- %f\n',
+})
+/** Starts the simulated host in local mode, its Sources being the hub and optionally a GitHub block the guard sees. */
+async function startLocal(bare: string, github: Record<string, unknown> | undefined, kinds: readonly ('feishu' | 'github')[]) {
+  const sha = (await git('-C', bare, 'rev-parse', 'main')).stdout.trim()
+  const sources = { local: { enabled: true, config: { hub: bare, operator: 'op', authorName: 'Local Bot', authorEmail: 'bot@local' } },
+    ...(github ? { github } : {}) }
+  const host = await startRuntime((store: Store) => { store.saveSettings({ ...store.settings(), sources }) },
+    { mode: 'local', kinds, answers: localAnswers(bare, sha) })
+  return host
+}
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'local-deployment-')); os.username = 'operator' })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
@@ -85,6 +106,9 @@ describe('resolveLocal', () => {
     await needs('localOperatorUnset', { hub: bare })
     os.username = 'operator'
     await needs('localAuthorInvalid', { hub: bare, operator: 'op', authorEmail: 'not-an-email' }, { email: 'not-an-email' })
+    await needs('localAuthorInvalid', { hub: bare, operator: 'op', authorName: 'Local\nBot' }, { email: 'Local\nBot' })
+    await needs('localAuthorInvalid', { hub: bare, operator: 'op', authorName: 'Local]Bot' }, { email: 'Local]Bot' })
+    await needs('localAuthorInvalid', { hub: bare, operator: 'op', authorEmail: 'bot@local\nextra' }, { email: 'bot@local\nextra' })
   })
   it('resolves the operator, the commit identity and the base commit', async () => {
     const bare = await hub()
@@ -169,16 +193,9 @@ describe('the worker environment in local mode', () => {
 })
 
 describe('setup dispatch by mode', () => {
-  it('refuses to start when the GitHub Source is installed and enabled in local mode', async () => {
+  it('starts in local mode, resolving the local hub and passing the local checks', async () => {
     const bare = await hub()
-    const setup = setupFor('local', id => id === 'github')
-    const started = await setup.run(settingsOf({ github: { enabled: true, config: {} }, local: { config: { hub: bare } } }))
-    expect(started).toBe(false)
-    expect(setup.problem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
-  })
-  it('starts with the GitHub Source disabled, resolving the local hub and passing the local checks', async () => {
-    const bare = await hub()
-    const setup = setupFor('local', id => id === 'github')
+    const setup = setupFor('local')
     try {
       const started = await setup.run(settingsOf({ github: { enabled: false, config: {} },
         local: { config: { hub: bare, operator: 'op', authorName: 'Local Bot', authorEmail: 'bot@local' } } }))
@@ -193,5 +210,43 @@ describe('setup dispatch by mode', () => {
       .rejects.toMatchObject({ place: 'local', code: 'localHubUnset' })
     await expect(setup.checkAccounts('source:github', settingsOf({ github: { config: {} } })))
       .rejects.toMatchObject({ place: 'github', code: 'repositoryUnset' })
+  })
+})
+
+describe('the registration-time guard for the GitHub Source', () => {
+  it('refuses a GitHub kind with no stored block, which the registry treats as enabled, and reports the setup problem', async () => {
+    const bare = await hub()
+    const host = await startLocal(bare, undefined, ['feishu', 'github'])
+    try {
+      expect(host.runtime.sources.kind('github')).toBeUndefined()
+      expect(host.runtime.setupProblem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
+      const state = await host.api('GET', 'state')
+      expect((state.body.setup as { problem?: unknown }).problem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
+    } finally { await host.stop() }
+  })
+  it('registers a GitHub kind whose stored block is disabled', async () => {
+    const bare = await hub()
+    const host = await startLocal(bare, { enabled: false, config: {} }, ['feishu', 'github'])
+    try {
+      expect(host.runtime.sources.kind('github')).toBeDefined()
+      expect(host.runtime.setupProblem).toBeUndefined()
+    } finally { await host.stop() }
+  })
+  it('registers a GitHub kind whose stored configuration the registry demotes to disabled', async () => {
+    const bare = await hub()
+    const host = await startLocal(bare, { enabled: true, config: { repository: 'not a repo' } }, ['feishu', 'github'])
+    try {
+      expect(host.runtime.sources.instance('github')?.enabled).toBe(false)
+      expect(host.runtime.sources.kind('github')).toBeDefined()
+      expect(host.runtime.setupProblem).toBeUndefined()
+    } finally { await host.stop() }
+  })
+  it('reports no problem when the GitHub plugin is not loaded at all', async () => {
+    const bare = await hub()
+    const host = await startLocal(bare, undefined, ['feishu'])
+    try {
+      expect(host.runtime.sources.kind('github')).toBeUndefined()
+      expect(host.runtime.setupProblem).toBeUndefined()
+    } finally { await host.stop() }
   })
 })

@@ -13,8 +13,6 @@ export interface SetupHost {
   readonly lifetime: AbortSignal
   /** Which deployment checks and Sources this installation runs. */
   readonly mode: DeploymentMode
-  /** Whether a Source kind's plugin is installed; a GitHub Source must stay off in local mode. */
-  readonly sources: { installed(id: string): boolean }
   restart(): void
 }
 
@@ -85,9 +83,7 @@ export class Setup {
     return workerProbe(context.subprocess, machine.stateDir, machine.stateDir, lifetime)
   }
   private async resolve(settings: Settings): Promise<GithubDeployment | LocalDeployment> {
-    const { context, machine, lifetime, mode, sources } = this.host
-    // The GitHub Source cannot be started in local mode: its polls read a repository this deployment has no account for.
-    if (mode === 'local' && sources.installed('github') && settings.sources.github?.enabled) throw new SetupError('githubSourceInLocalMode')
+    const { context, machine, lifetime, mode } = this.host
     const probe = this.probe()
     const deployment = mode === 'local'
       ? await resolveLocal(machine, settings.sources.local?.config, probe)

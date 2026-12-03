@@ -37,13 +37,13 @@ const localAnswers = (bare: string, sha: string): Record<string, string> => ({
 })
 const localConfig = (bare: string) => ({ hub: bare, base: 'main', branchPrefix: 'ticket/', operator: 'operator',
   authorName: 'Local Bot', authorEmail: 'bot@local' })
-const seedLocal = (bare: string) => (store: Store) => {
+const seedLocal = (bare: string, allow = true) => (store: Store) => {
   const settings = store.settings()
   store.saveSettings(SettingsSchema.parse({ ...settings, sources: { local: { enabled: true, config: localConfig(bare) } },
-    policy: { ...settings.policy, sources: { local: { allowed: [{ id: 'operator' }] } } } }))
+    policy: { ...settings.policy, sources: { local: { allowed: allow ? [{ id: 'operator' }] : [] } } } }))
 }
-const startLocal = async (directory: string, bare: string, sha: string, seed: boolean) =>
-  startRuntime(seed ? seedLocal(bare) : undefined, { mode: 'local', kinds: [], answers: localAnswers(bare, sha), directory })
+const startLocal = async (directory: string, bare: string, sha: string, seed: boolean, allow = true) =>
+  startRuntime(seed ? seedLocal(bare, allow) : undefined, { mode: 'local', kinds: [], answers: localAnswers(bare, sha), directory })
 const request = async (host: Awaited<ReturnType<typeof startLocal>>, args: Record<string, unknown>) =>
   await host.runTool(host.runtime.masterId, 'orchestrator_request', args) as Record<string, unknown>
 
@@ -72,8 +72,18 @@ describe('the local entry, end to end on a real bare hub', () => {
       expect(await request(first, { request: 'Add a README', worktree_name: 'add-readme' }))
         .toMatchObject({ state: 'duplicate', decision: 'accept', ticket: { ticket_id: ticketId } })
       // A new message on the same thread reaches the ticket's worker instead of starting another ticket.
+      const followup = await request(first, { request: 'Also add a licence', thread: accepted.thread })
+      expect(followup).toMatchObject({ state: 'delivered', ticket: { ticket_id: ticketId }, reason: expect.stringContaining(ticketId) })
+      const workerId = `worker-${ticketId}`
+      await first.runtime.idle()
+      // The follow-up was delivered to the ticket's Session, and the main Session heard nothing of its own request
+      // (no follow_up relay, and the thread label still names the first message).
+      expect(first.relays(workerId).some(item => item.trigger_id === followup.trigger_id)).toBe(true)
+      expect(first.relays(first.runtime.masterId).filter(item => item.kind === 'follow_up')).toEqual([])
+      expect(first.runtime.store.threads.get(String(accepted.thread))?.meta.label).toBe('Add a README')
+      // The same follow-up again is a duplicate that still names the ticket its worker decides on.
       expect(await request(first, { request: 'Also add a licence', thread: accepted.thread }))
-        .toMatchObject({ state: 'delivered', reason: expect.stringContaining(ticketId) })
+        .toMatchObject({ state: 'duplicate', ticket: { ticket_id: ticketId }, reason: expect.stringContaining(ticketId) })
       // accept:false records the request for Eval without starting it.
       expect(await request(first, { request: 'Think about the colours', accept: false })).toMatchObject({ state: 'queued' })
       // The executor prepared the ticket's directory in the local state directory.
@@ -82,10 +92,12 @@ describe('the local entry, end to end on a real bare hub', () => {
       expect(ticket.execution?.directory).toBe(join(directory, 'work', ticket.execution?.name ?? ''))
       expect(existsSync(ticket.execution!.directory)).toBe(true)
       // The worker's report ends a local ticket as completed: no pull request, no person/review stage.
-      const workerId = `worker-${ticketId}`
       expect(first.tools.get(workerId)).toBeDefined()
       expect(await first.runTool(workerId, 'orchestrator_report', { state: 'ready', summary: 'Added the README' }))
         .toMatchObject({ reported: true })
+      await first.runtime.idle()
+      // The report reaches the main Session as a worker_report relay.
+      expect(first.relays(first.runtime.masterId).some(item => item.kind === 'worker_report')).toBe(true)
       const ended = first.runtime.store.tickets.get(ticketId)!
       expect(ended.ended?.outcome).toBe('completed')
       expect(ticketStage(ended)).toMatchObject({ stage: 'ended' })
@@ -102,6 +114,36 @@ describe('the local entry, end to end on a real bare hub', () => {
     } finally {
       if (first) await first.stop()
       if (second) await second.stop()
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('an inadmissible local request', () => {
+  it('reports the recorded Trigger instead of failing the call, and orchestrator_route can accept it after the operator is added', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'local-hub-refused-'))
+    const scratch = mkdtempSync(join(tmpdir(), 'local-hub-refused-src-'))
+    const { hub: bare, sha } = await hub(scratch)
+    let host: Awaited<ReturnType<typeof startLocal>> | undefined
+    try {
+      host = await startLocal(directory, bare, sha, true, false)
+      const refused = await request(host, { request: 'Fix the button' })
+      expect(refused).toMatchObject({ state: 'refused', thread: expect.stringMatching(/^local:/) })
+      expect(String(refused.reason)).toContain(String(refused.trigger_id))
+      expect(String(refused.reason)).toContain('allowed users of the local Source')
+      expect(String(refused.reason)).not.toMatch(/try again|retry/i)
+      // The request is stored: the tool says to fix the Policy and route that Trigger, not to send the call again.
+      expect(host.runtime.store.triggers.get(String(refused.trigger_id))).toBeDefined()
+      const settings = host.runtime.store.settings()
+      host.runtime.store.saveSettings(SettingsSchema.parse({ ...settings, policy: { ...settings.policy,
+        sources: { ...settings.policy.sources, local: { ...(settings.policy.sources.local ?? {}), allowed: [{ id: 'operator' }] } } } }))
+      const routed = await host.route({ kind: 'accept', trigger_id: refused.trigger_id, title: 'Fix the button',
+        worktree_name: 'fix-button', acknowledgement: 'ok' })
+      expect(routed).toMatchObject({ decision: 'accept', ticket: expect.objectContaining({ ticket_id: expect.any(String) }) })
+      expect(host.runtime.store.tickets.list()).toHaveLength(1)
+    } finally {
+      if (host) await host.stop()
       rmSync(directory, { recursive: true, force: true })
       rmSync(scratch, { recursive: true, force: true })
     }

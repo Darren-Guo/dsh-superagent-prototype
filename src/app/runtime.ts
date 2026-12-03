@@ -186,6 +186,8 @@ export class Runtime extends Service implements SourceHost {
         },
         receive: trigger => passes.receive(trigger),
         decide: (triggerId, outcome) => engine.decide(triggerId, outcome),
+        // The main Session started this request, so its own event notices and follow-up relay would be noise.
+        quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } },
         requestPass: () => { passes.request() },
       }) : undefined
       const toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
@@ -219,7 +221,7 @@ export class Runtime extends Service implements SourceHost {
   private async readLocalThread(thread: string, part: ContextPartName, cursor?: string): Promise<ContextPart> {
     if (part === 'parent') return { messages: [], body: {} }
     if (part === 'root') {
-      const first = this.store.read.threadStart(thread)
+      const first = this.store.read.firstTrigger(thread)
       return { messages: first ? [localMessage(first)] : [], body: {} }
     }
     const before = cursor ? this.store.triggers.get(cursor) : undefined

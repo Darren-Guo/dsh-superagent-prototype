@@ -20,7 +20,7 @@ export interface LocalRequestResult {
   trigger_id: string
   /** `local:<slug>` to carry to the next request that continues this thread. */
   thread: string
-  state: 'accepted' | 'delivered' | 'queued' | 'duplicate'
+  state: 'accepted' | 'delivered' | 'queued' | 'duplicate' | 'refused'
   decision?: 'accept'
   ticket?: ReturnType<typeof ticketCard>
   reason: string
@@ -35,6 +35,8 @@ export interface LocalRequestsHost {
   /** Ingests the Trigger through the pass queue, as `Engine.receive` does. */
   receive(trigger: Trigger): ReceiveResult
   decide(triggerId: string, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Decision
+  /** Runs an Engine command the main Session started, without notifying it of its own action. */
+  quietly<T>(run: () => T): T
   /** Schedules the pass that carries out what a Decision queued. */
   requestPass(): void
 }
@@ -43,14 +45,6 @@ const firstLine = (request: string): string => {
   const line = request.split('\n')[0]!.trim()
   return (line || request.trim()).slice(0, 200)
 }
-/** Why a request could not start, in the operator's terms: a local sender who is not allowed yet is told what to add. */
-function translated(error: unknown, operator: string): unknown {
-  if (error instanceof UserError && error.code === 'notAdmissible' && error.values.reason === 'not_a_member') {
-    return new Error(`The request was not admitted: add ${operator} to the allowed users of the local Source in the management panel, then try again.`)
-  }
-  return error
-}
-
 /**
  * Records the operator's requests from the main Session. A request is delivered before it is accepted, so a retry is a
  * duplicate and a follow-up reaches the ticket that owns its thread; only a request no ticket owns is accepted here.
@@ -66,24 +60,39 @@ export class LocalRequests {
       ...(args.thread ? { thread: args.thread } : {}), ...(args.note ? { note: args.note } : {}), ...(args.base ? { base: args.base } : {}) }
     const trigger = localTrigger(input, local, local.operator)
     const thread = localThreadKey(input)
+    const key = threadKey(trigger.threads[0]!)
+    const created = !this.host.store.threads.get(key)
     const title = args.title || firstLine(args.request)
     const name = args.worktree_name || `ticket-${localRequestDigest(args.request)}`
-    const received = this.host.receive(trigger)
+    // The main Session hears its own request only through this tool's result, never as a follow-up relay to itself.
+    const received = this.host.quietly(() => this.host.receive(trigger))
     if (received === 'filtered') throw new Error('The local Source filtered this request; check its Policy in the management panel')
-    // The thread exists once its first Trigger is stored; its label and facts are what the panel and the ticket show.
-    this.host.store.threads.describe(threadKey(trigger.threads[0]!), { label: title,
-      facts: { conversation: { value: this.host.masterId }, base: { value: String(trigger.meta.base ?? local.base ?? '') } } })
+    // Only the first message names a thread: a follow-up must not replace the topic label with its own first line.
+    if (created) this.host.store.threads.describe(key, { label: title,
+      facts: { conversation: { value: this.host.masterId }, base: { value: String(trigger.meta.base ?? local.base) } } })
     if (received === 'duplicate') return this.repeat(trigger, thread)
     const owners = followupOwners(trigger, this.host.store)
-    if (owners.length) return { trigger_id: trigger.id, thread, state: 'delivered',
-      reason: `Delivered to ticket ${owners[0]}; its worker decides whether the message belongs there` }
+    if (owners.length) {
+      const ticket = this.host.store.tickets.get(owners[0]!)
+      return { trigger_id: trigger.id, thread, state: 'delivered', ...(ticket ? { ticket: ticketCard(ticket) } : {}),
+        reason: `Delivered to ticket ${owners[0]}; its worker decides whether the message belongs there` }
+    }
     if (!args.accept) return { trigger_id: trigger.id, thread, state: 'queued',
       reason: 'Recorded; it starts only when an Eval accepts it or a later orchestrator_route accepts it' }
     let decision: Decision
     try {
-      decision = this.host.decide(trigger.id, { kind: 'accept', title, scope: title, reason: { code: 'explicitRouted' }, name,
-        ...(args.note ? { note: args.note } : {}) })
-    } catch (error) { throw translated(error, local.operator) }
+      decision = this.host.quietly(() => this.host.decide(trigger.id, { kind: 'accept', title, scope: title, reason: { code: 'explicitRouted' }, name,
+        ...(args.note ? { note: args.note } : {}) }))
+    } catch (error) {
+      // The Trigger is already stored: answering with an admission problem must not invite a second delivery, which would only duplicate it.
+      if (error instanceof UserError && error.code === 'notAdmissible' && error.values.reason === 'not_a_member') {
+        return { trigger_id: trigger.id, thread, state: 'refused',
+          reason: `Recorded trigger ${trigger.id} but not started: ${local.operator} is not in the allowed users of the local Source. `
+            + 'Add them in the management panel; this call would only return the recorded request again, so do not send it again. '
+            + 'Accept the recorded trigger with orchestrator_route instead.' }
+      }
+      throw error
+    }
     this.host.requestPass()
     if (decision.kind !== 'accept' || !decision.ticketId) throw new Error(`Ticket was not created: ${reasonText(decision.reason)}`)
     const ticket = this.host.store.tickets.get(decision.ticketId)
@@ -93,11 +102,15 @@ export class LocalRequests {
 
   /** The same request was already recorded: answer with what it became, creating nothing. */
   private repeat(trigger: Trigger, thread: string): LocalRequestResult {
+    const owner = followupOwners(trigger, this.host.store)[0]
+    const ticket = owner ? this.host.store.tickets.get(owner) : undefined
     const decisionId = this.host.store.triggers.disposition(trigger.id)?.decisionId
     const decision = decisionId ? this.host.store.decisions.get(decisionId) : undefined
-    const ticket = decision?.ticketId ? this.host.store.tickets.get(decision.ticketId) : undefined
+    const decided = decision?.ticketId ? this.host.store.tickets.get(decision.ticketId) : undefined
+    const shown = ticket ?? decided
     return { trigger_id: trigger.id, thread, state: 'duplicate', ...(decision?.kind === 'accept' ? { decision: 'accept' as const } : {}),
-      ...(ticket ? { ticket: ticketCard(ticket) } : {}),
-      reason: decision ? `Already decided as ${decision.kind}${ticket ? `: ticket ${ticket.id}` : ''}` : 'The same request was recorded before; nothing new was created' }
+      ...(shown ? { ticket: ticketCard(shown) } : {}),
+      reason: ticket ? `Already delivered to ticket ${ticket.id}; its worker decides whether the message belongs there`
+        : decision ? `Already decided as ${decision.kind}${shown ? `: ticket ${shown.id}` : ''}` : 'The same request was recorded before; nothing new was created' }
   }
 }

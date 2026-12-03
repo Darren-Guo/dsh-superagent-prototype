@@ -1,6 +1,6 @@
 /** Tests LocalRequests: the five outcomes of one request, idempotency, follow-ups, and the operator-facing refusal. */
 import { describe, expect, it, vi } from 'vitest'
-import { UserError, type Decision, type Ticket, type Trigger, type TriggerDisposition } from '../src/core/index.ts'
+import { UserError, threadKey, type Decision, type Ticket, type Trigger, type TriggerDisposition } from '../src/core/index.ts'
 import { LocalRequests, type LocalRequestsHost } from '../src/app/local.ts'
 import { localThreadKey, localTrigger } from '../src/sources/local.ts'
 import { testLocalDeployment } from './fixtures/deployment.ts'
@@ -17,6 +17,7 @@ function harness(options: { receives?: ('stored' | 'duplicate' | string[])[]; ou
   const dispositions = new Map<string, TriggerDisposition>()
   const tickets = new Map<string, Ticket>()
   const decisions = new Map<string, Decision>()
+  const threads = new Map<string, unknown>()
   const triggerIds: string[] = []
   const describe = vi.fn()
   const decide = vi.fn((_triggerId: string, _outcome: unknown): Decision => {
@@ -31,18 +32,20 @@ function harness(options: { receives?: ('stored' | 'duplicate' | string[])[]; ou
     configured: () => true,
     deployment: () => testLocalDeployment({ local: { ...testLocalDeployment().local, operator: 'operator', authorName: 'Local Bot', authorEmail: 'bot@local' } }),
     store: { triggers: { disposition: (id: string) => dispositions.get(id) }, tickets: { get: (id: string) => tickets.get(id) },
-      threads: { describe, get: () => undefined } as never, decisions: { get: (id: string) => decisions.get(id) } } as never,
+      threads: { describe, get: (key: string) => threads.get(key) } as never, decisions: { get: (id: string) => decisions.get(id) } } as never,
     receive: trigger => {
       triggerIds.push(trigger.id)
       const next = options.receives?.shift() ?? 'stored'
       if (next === 'duplicate') return 'duplicate'
+      threads.set(threadKey(trigger.threads[0]!), { key: threadKey(trigger.threads[0]!) })
       dispositions.set(trigger.id, { fanout: Array.isArray(next) ? next : [], at: trigger.at })
       return 'stored'
     },
     decide,
+    quietly: run => run(),
     requestPass: vi.fn(),
   }
-  return { host, local: new LocalRequests(host), dispositions, tickets, decisions, describe, decide, triggerIds }
+  return { host, local: new LocalRequests(host), dispositions, tickets, decisions, threads, describe, decide, triggerIds }
 }
 const args = (overrides: Record<string, unknown> = {}) => ({ request: 'Please fix the button', accept: true, ...overrides }) as never
 
@@ -85,17 +88,38 @@ describe('LocalRequests.submit', () => {
     expect(h.local.submit(args())).toMatchObject({ state: 'duplicate', decision: 'accept', ticket: { ticket_id: 't1' } })
     expect(h.decide).not.toHaveBeenCalled()
   })
+  it('answers a retried follow-up with the ticket that owns it', () => {
+    const h = harness({ receives: ['stored', ['t1'], 'duplicate'] })
+    const first = h.local.submit(args())
+    h.local.submit(args({ request: 'Also fix the colour', thread: first.thread }))
+    const retried = h.local.submit(args({ request: 'Also fix the colour', thread: first.thread }))
+    expect(retried).toMatchObject({ state: 'duplicate', ticket: { ticket_id: 't1' }, reason: expect.stringContaining('t1') })
+    expect(h.decide).toHaveBeenCalledTimes(1)
+  })
+  it('writes the thread label only when the thread is created', () => {
+    const h = harness({ receives: ['stored', ['t1']] })
+    const first = h.local.submit(args({ title: 'First topic' }))
+    h.local.submit(args({ request: 'Also fix the colour', thread: first.thread }))
+    expect(h.describe).toHaveBeenCalledTimes(1)
+    expect(h.describe).toHaveBeenCalledWith(first.thread, expect.objectContaining({ label: 'First topic' }))
+  })
   it('answers a duplicate recorded without a decision without inventing one', () => {
     const h = harness({ receives: ['duplicate'] })
     const trigger = localTrigger({ request: 'Please fix the button', conversation: MASTER }, h.host.deployment().local, 'operator')
     h.dispositions.set(trigger.id, { fanout: [], at: '2026-09-09T00:00:00Z' })
     expect(h.local.submit(args({ accept: false }))).toMatchObject({ state: 'duplicate', reason: expect.stringContaining('recorded before') })
   })
-  it('tells the operator to add the local user to the allowed list when the Gate refuses', () => {
+  it('answers a Gate refusal with the recorded Trigger and what to do instead of sending it again', () => {
     const h = harness({ outcomes: ['notAdmissible'] })
-    const failure = (() => { try { h.local.submit(args()); return undefined } catch (error) { return error as Error } })()
-    expect(failure?.message).toContain('operator')
-    expect(failure?.message).toContain('allowed users of the local Source')
+    const result = h.local.submit(args())
+    expect(result).toMatchObject({ state: 'refused', thread: result.thread })
+    // The Trigger is stored, so a retry would only duplicate it: the result carries its id and says not to resend the call.
+    expect(h.triggerIds).toContain(result.trigger_id)
+    expect(result.reason).toContain(result.trigger_id)
+    expect(result.reason).toContain('operator')
+    expect(result.reason).toContain('allowed users of the local Source')
+    expect(result.reason).toContain('orchestrator_route')
+    expect(result.reason).not.toMatch(/try again|retry/i)
   })
   it('reports a Decision that created no ticket as a failure to start', () => {
     const h = harness({ outcomes: ['noTicket'] })

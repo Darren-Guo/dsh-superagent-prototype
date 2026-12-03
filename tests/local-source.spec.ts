@@ -5,6 +5,7 @@ import { LocalConfigSchema } from '../src/deployment.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import type { SourceRegistry } from '../src/sources/registry.ts'
 import { SourceRegistry as Registry } from '../src/sources/registry.ts'
+import { localChannel, localLink } from '../src/sources/local-channel.ts'
 import { createLocalKind, localRequestDigest, localThreadKey, localTrigger, SOURCE, type LocalRequest } from '../src/sources/local.ts'
 import type { ContextPart } from '../src/sources/kind.ts'
 import { testLocalDeployment } from './fixtures/deployment.ts'
@@ -89,5 +90,19 @@ describe('the local kind', () => {
     expect(localKind.threadContext!.messageId(trigger)).toBe(trigger.id)
     await expect(localKind.threadContext!.read({} as never, trigger, 'thread', 'cursor-1', config)).resolves.toBe(part)
     expect(readThread).toHaveBeenCalledWith(threadKey(trigger.threads[0]!), 'thread', 'cursor-1')
+  })
+})
+
+describe('the local Channel', () => {
+  const message = { id: 'reply-1', channel: { source: SOURCE, thread: 'local:abc', address: { conversation: 'orchestrator-1', thread: 'local:abc' } },
+    text: 'Done', kind: 'reply' as const }
+  it('relays a reply to the main Session, where sent means queued', async () => {
+    const relay = vi.fn()
+    const channel = localChannel(relay)
+    await expect(channel.send({} as never, message)).resolves.toBe('sent')
+    expect(relay).toHaveBeenCalledWith('reply-1', 'Done')
+  })
+  it('links the local conversation without a URL', () => {
+    expect(localLink()).toEqual({ url: '', label: { zh: '本地对话', en: 'Local conversation' } })
   })
 })

@@ -839,7 +839,7 @@ v1 只换了角色段、工作段与交付段，评审指出 `dispatch`、`commu
 | `runtime/dispatch`（主会话） | `prompts/dispatch.md` | 10 | `prompts/dispatch-local.md` | 候选卡片以 Issue/PR 为对象、CI 反馈 |
 | `runtime/work`（worker） | `prompts/work.md` | 18 | `prompts/work-local.md` | PR 流程、`gh` 命令、评审线程 |
 | `runtime/admission`（主会话） | `prompts/admission.md` | 0（但要求读仓库） | `prompts/admission-local.md` | 本地模式不读仓库（C22） |
-| `runtime/handoff`（两角色） | `prompts/handoff.md` + `handoff-orchestrator.md` + `handoff-worker.md` | 1 + 0 + 1 | `prompts/handoff-local-orchestrator.md` 与 `prompts/handoff-local-worker.md`（按角色分文件） | 交接问题写在 GitHub 线程里；本地两角色的提示词互不出现对方的工具名（worker 不提 `orchestrator_reply`，orchestrator 不提 `orchestrator_report`） |
+| `runtime/handoff`（两角色） | `prompts/handoff.md` + `handoff-orchestrator.md` + `handoff-worker.md` | 1 + 0 + 1 | `prompts/handoff-local-orchestrator.md` 与 `prompts/handoff-local-worker.md`（按角色分文件） | 交接问题写在 GitHub 线程里；本地两角色的提示词互不出现对方的工具名（worker 不提 `orchestrator_reply`，orchestrator 不提 `orchestrator_report`），但两份都保留两条共享规则：model retry 诊断写在工单卡片的 `model_retry`，空 final 仍保留成功报告 |
 | `runtime/environment` | 生成段 | 0 | 复用 | 来自执行环境变量 |
 | `runtime/policy` | 生成段 | 0 | 复用 | 来自 Policy |
 | `skill/github` | `skills/dsh-superagent-github/SKILL.md` + `prompts/cli.md` | 全部 | 本地模式不注册 | `gh` 在本地不可用 |
@@ -893,7 +893,7 @@ export function composePrompt(config: PromptConfig, role: Role, environment?: st
 
 面板的提示词页用 `promptPart.<part>` 词条显示每个 part 的名字；新增 `skill/local` 这个 part 时要在 `src/client/locales.ts` 加 `promptPart.skill/local`（中英「本地技能 / Local skill」），否则面板显示原始 key。
 
-`local` 是内置 Source 技能的保留名：`Prompts.reservedSkillNames` 会检测团队技能与内置名的冲突。GitHub 模式下，既有团队里叫 `local` 的技能保留团队文本，行为与基线一致；本地模式下内置 `local` 技能优先注册，冲突项在返回里列出，提示词页显示 `promptReservedSkills` 警告并提示改名。发布说明在 P4 登记。
+`local` 是内置 Source 技能的保留名：`Prompts.reservedSkillNames` 检测团队技能与内置名的冲突，**两种模式都在提示词页显示警告**，文案按模式不同。GitHub 模式下团队 `skills.local` 完整保留：正文取团队、description 由团队正文派生（取前 120 字）、没有 resourceBase，与基线一致；但保存这个保留名会被拒绝，警告文案是 `promptReservedSkillsGithub`（团队文本优先，但保存会拒绝，请改名）。本地模式内置技能优先，同名的团队技能被忽略，警告文案是 `promptReservedSkillsLocal`（内置技能优先，团队同名片被忽略，请改名）。保留名的注册查 `Prompts.builtinSkill(name)`，按模式生效（`local` 只在本地模式、`github` 只在 GitHub 模式、`feishu` 配了就生效），`GET prompts` 带 `localMode` 让面板选文案。升级处理（提示改名、GitHub 保存拒绝）与发布说明留给 P4 的部署与提示词文档成文。
 
 一个必须写明的副作用：`PromptConfig` 里存的是**文本**，不是「用哪个默认」。先在 GitHub 模式保存过提示词版本（`Prompts.save` 把当时的默认值存进 revision），再切到本地模式，会继续用 GitHub 那版文本。处理办法写进部署文档：切模式后去面板的提示词页检查三段，必要时点「恢复默认」。代码上不做自动改写，因为那会覆盖人写过的内容。
 
@@ -959,8 +959,9 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | GitHub 源误启用（注册期守卫） | `mode: local` 下按真实注册顺序四种情形：无 GitHub 设置块（registry 视为启用）被拒绝注册且 `GET state.setup.problem` 是 `githubSourceInLocalMode`；`enabled:false` 注册；坏 config 被降为未启用后注册；不加载 GitHub 插件时无问题（P0-2） | 去掉守卫后，第一种情形 kind 被注册且没有 problem，用例红 |
 | worker 工具集构造 | 无 GitHub 上下文时 `executorTools` 不抛，`pr_number` 被忽略，`orchestrator_report` 描述不含登录名（P0-3） | 保留 `host.github.deployment.github.login`，构造即抛 |
 | 提示词 compose 路径 | 冷启动 `current()`（revision 0）返回的团队三段是本地文本；`sessions.ts` 用该 config 拼出的系统提示词不含 `github`、`pull request`、`PR`、`gh `；GitHub 模式的 compose 与**入库基线快照** `tests/fixtures/github-compose.json` 比较（快照按 `fa7e6aa` 的 store 设置与变量渲染），追加一句话就红（R2 P1-1、P3 修复笔） | 只改 `defaultPrompts()` 不改 `current()`，本地冷启动仍拿到 GitHub 三段，用例红；退回「自己和自己比」时，追加一句 GitHub 提示词不会红 |
-| 两角色 handoff 互斥 | worker 的 handoff 文本不出现 `orchestrator_reply`，orchestrator 的 handoff 文本不出现 `orchestrator_report`；两个角色各读自己那份 `handoff-local-<role>.md` | 把两份 handoff 合回一份、或互相抄工具名时红 |
-| GitHub 模式不外露本地技能 part | `Prompts.parts()` 隐藏当前模式不注册的 skill part：GitHub 模式的 parts 表不含 `skill/local`，本地模式不含 `skill/github`。`tests/tools.spec.ts` 的 defaults parts 期望随之少一行 `skill/local`——这是评审要求的行为变更，不是回归 | 不按 mode 过滤时，GitHub 模式会露出本地技能文本，用例红 |
+| 两角色 handoff 互斥 | worker 的 handoff 文本不出现 `orchestrator_reply`，orchestrator 的 handoff 文本不出现 `orchestrator_report`；两个角色各读自己那份 `handoff-local-<role>.md`；两份都保留共享规则：model retry 诊断留在工单卡片的 `model_retry`，空 final 保留成功报告 | 把两份 handoff 合回一份、互相抄工具名、或分家时丢掉共享规则，用例红 |
+| GitHub 模式不外露本地技能 part | `Prompts.parts()` 隐藏当前模式不注册的 skill part：GitHub 模式的 parts 表不含 `skill/local`，本地模式不含 `skill/github`。`tests/tools.spec.ts` 的 defaults parts 期望是**过滤后的表**（GitHub 模式少 `skill/local` 一行）；面板 fake 的 `GET prompts` 应用同一过滤，`panel-prompts` 期望同一张表，仓库里不再留 16 键的旧表——这是评审要求的行为变更，不是回归 | 不按 mode 过滤时，GitHub 模式会露出本地技能文本，用例红；面板 fake 不过滤时，期望表与真实视图对不上 |
+| 技能注册元数据 | GitHub 模式的团队 `skills.local` 完整保留：正文取团队、description 取正文前 120 字、无 resourceBase（与基线一致）；本地模式取 `skills/dsh-superagent-local/SKILL.md` 的 frontmatter description 与 `skills/dsh-superagent-local` 的 resourceBase。注册元数据由导出的 `Sessions.skillRegistration` 生成，`bindSkills` 复用 | 把内置元数据漏进 GitHub 团队技能、或本地注册少了 resourceBase 时红 |
 | 提示词与技能按 mode 选 | 本地模式技能列表无 `github`、有 `local`；本地技能的描述与 `resourceBase` 与 GitHub 技能同形；配了 Feishu 时注册的技能正文不含 gh 用法（R2 P2-3、P2-6） | 不拆 cli，feishu 技能仍带 gh；漏 `sessions.ts` 的 bundled 判定，本地技能描述退化 |
 | 词条覆盖 | `src/client/locales.ts` 的 `TEXT` 表里存在 `setup.<code>`（全部 `SETUP_PROBLEMS`）与 `problemSetupFix.<place>`（全部 place）；配对由 `TEXT` 的二元组类型保证，不再分语言各查一次（C29、P2-1） | 漏 `problemSetupFix.local`，面板显示原始 key |
 | eval 读取按 mode 收窄 | 本地模式下 `orchestrator_eval_read` 的 schema 拒绝 `file`/`directory`；`resources.ts` 不注册 `github/…`（P1-6） | 不收窄，评估器读仓库时抛 TypeError |
@@ -990,7 +991,9 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `tests/panel-deployment.spec.tsx`（改既有文件） | 本地模式显示 hub、upstream、base、operator 四行；GitHub 模式仍显示 repository、agent、feishu，形状与基线一致 | 去掉 mode 分支后本地显示成 GitHub 三行 |
 | `tests/panel-local.spec.tsx`（新） | 两类问题用两个不同的失败对象：部署失败 `localHubUnset`、注册期 `githubSourceInLocalMode`，断言 overview 两行、两套文案（`problemSourceRegistrationFix` 与 `problemSetupFix.local`）、注册期无「重新检查」按钮；空配置走真实 `settingsView` 而不是 fake API：`GET state` 200（有 `mode`、`accounts` 为 null、`deploymentProblem` 是 `localHubUnset`）、`GET sources` 200（本地卡 installed 且 enabled）、`GET settings` 200（hub 空、7 个 restart 键）；中英两份 deployment 与 Setup 词条齐全 | 两个失败填同一对象、改坏拆分、或空配置绕过 `settingsView` 时红 |
 | 空 settings 冒烟 | `GET state`、`GET sources` 返回 200，本地卡片存在且 `enabled` 为真、`config.hub` 为空串 | C21 未处理时 500 |
-| `tests/panel-prompts.spec.tsx`（改既有文件） | 团队技能叫 `local` 时，GitHub 模式保留团队文本、不显示警告；本地模式内置 `local` 优先，提示词页显示 `promptReservedSkills` 警告并提示改名 | 删掉保留名检测或警告渲染时红 |
+| `tests/panel-prompts.spec.tsx`（改既有文件） | 团队技能叫 `local` 时**两种模式都显示警告**，文案按模式选：GitHub 模式「团队文本优先，但保存会拒绝，请改名」（`promptReservedSkillsGithub`），本地模式「内置技能优先，团队同名片被忽略，请改名」（`promptReservedSkillsLocal`）；`GET prompts` 带 `localMode`，面板据此选文案；GitHub 模式的 parts 期望是过滤后的表（无 `skill/local`） | 删掉保留名检测、只显示一种文案、或把过滤去掉时红 |
+
+技能注册元数据的用例在 `tests/local-prompts.spec.ts`：GitHub 模式团队 `skills.local` 取团队正文、正文派生的 description、无 resourceBase；本地模式取 `SKILL.md` 的 frontmatter description 与 `skills/dsh-superagent-local` 目录。两条与 §11.1 的注册元数据一行对应。
 
 另外两条 P2b 的测试要求，写在表外：`tests/local-tools.spec.ts` 从真实的 `orchestrator_read` schema 读资源列表并执行一次 `github/…` 读，验证 `readTool` 把 mode 传给资源读取，硬编码 `'github'` 会红；`docs/007-architecture.md` 的 Tests 表按实际分工记，`panel-source` 记本地卡片字段与 facts，`panel-local` 记两类问题、空配置与词条（实现方已改 007，设计这边只记分工）。
 
@@ -1534,15 +1537,15 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/app/tools/main.ts` | 改 | `MainToolsHost.local`；注册 `orchestrator_request`；`orchestrator_eval_read` 用 `.omit()` 收窄 |
 | `src/app/tools/executor.ts` | 改 | 提交 3：缺失登录名时 `pr_number` 描述用中性文本回退（`:82`）；提交 4：`github` 上下文改可选、`readPull` 分支按 mode 跳过 |
 | `src/app/assessment.ts` | 改 | `EvalReadSchema` 按 mode 出变体（R2 P2-7：admission 文本不在这里） |
-| `src/app/prompts.ts` | 改 | mode 贯穿 `builtInParts`/`builtIn`/`promptParts`/`composePrompt`；`skills()`/`composeSkill()`/构造函数；`current()` 改走 `defaults()`；新增 `defaults()`/`parts()`（`parts()` 按 mode 过滤当前不注册的 skill part）；`PART_KEYS` 加 `skill/local`；`reservedSkillNames` 检测团队技能与内置名的冲突 |
+| `src/app/prompts.ts` | 改 | mode 贯穿 `builtInParts`/`builtIn`/`promptParts`/`composePrompt`；`skills()`/`composeSkill()`/构造函数；`current()` 改走 `defaults()`；新增 `defaults()`/`parts()`（`parts()` 按 mode 过滤当前不注册的 skill part）；`PART_KEYS` 加 `skill/local`；`reservedSkillNames` 检测团队技能与内置名的冲突，`builtinSkill(name)` 按模式决定注册哪个内置技能 |
 | `src/app/context.ts` | 改 | `sourceSkills` 加 `local` 键，类型放宽（一行） |
 | `src/app/skill-files.ts` | 改 | `bundledSkills` 加 `local: load('local')`（R2 P2-6） |
-| `src/app/sessions.ts` | 改 | `:320` 的 bundled 判定包含 `'local'`，并把查找导出为 `bundledSkillFor`（R2 P2-6、P3 修复笔） |
-| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `deploymentProblem`（setup 自身失败）与 `sourceProblem`（注册期拒绝），`problem` 保持合并行；提交 5：提示词页读宿主方法 |
+| `src/app/sessions.ts` | 改 | `:320` 的 bundled 判定包含 `'local'`；查找导出为 `bundledSkillFor`；注册元数据由 `skillRegistration` 生成，`bindSkills` 复用（R2 P2-6、P3 修复笔） |
+| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `deploymentProblem`（setup 自身失败）与 `sourceProblem`（注册期拒绝），`problem` 保持合并行；提交 5：提示词页读宿主方法，`GET prompts` 带 `localMode` |
 | `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册（P2b；P2a 未做） |
 | `src/executor/dsh.ts` | 改 | `RESUMED`、`RETRIED` 去掉 PR 依赖 |
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |
-| `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*`、`deploymentSourceProblem`、`problemSourceRegistration`、`problemSourceRegistrationFix` 等面板词条；提交 5：`promptPart.skill/local`（本地技能在提示词页的 part 名） |
+| `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*`、`deploymentSourceProblem`、`problemSourceRegistration`、`problemSourceRegistrationFix` 等面板词条；提交 5：`promptPart.skill/local`、`promptReservedSkillsGithub`、`promptReservedSkillsLocal`（保留名两种模式的文案） |
 | `src/sources/github-channel.ts` | 改 | 提交 3：可选字段后读 `repository`/登录名处用 `githubDeployment()` 收窄 |
 | `src/sources/registry.ts` | 改 | 提交 3：构造函数加可选 guard，`register` 在 kind 生效前调用（P0-1 修复笔） |
 | `prompts/cli.md` | 改 | 只留通用读法，gh 用法移到 `cli-github.md`（R2 P2-3）；本笔 +2/−4，删掉 gh 的两句、改写两句为通用说法 |
@@ -1562,8 +1565,8 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `tests/fixtures/panel-server.ts` | 改 | prompts 夹具补 `reservedSkills` 字段（空数组），供保留名警告用例 |
 | `tests/fixtures/github-compose.json` | 新 | GitHub compose 的入库基线快照（按 `fa7e6aa` 渲染），替代原来的自比较 |
 | `tests/tools.spec.ts` | 改 | defaults parts 期望去掉 `skill/local` 一行：GitHub 模式不再暴露本地技能 part（评审要求的行为变更） |
-| `tests/panel-prompts.spec.tsx` | 改 | 团队技能与内置 `local` 同名的保留名警告 |
-| `src/client/prompts.tsx` | 改 | 提示词页渲染 `promptReservedSkills` 警告 |
+| `tests/panel-prompts.spec.tsx` | 改 | 团队技能与内置 `local` 同名的保留名警告：两种模式各一套文案，`GET prompts` 的 `localMode` 决定选哪套；parts 表按 mode 过滤后断言 |
+| `src/client/prompts.tsx` | 改 | 提示词页按 `GET prompts` 的 `localMode` 选 `promptReservedSkillsGithub` 或 `promptReservedSkillsLocal` 渲染警告 |
 | `tests/panel-source.spec.tsx` | 改 | 既有面板 spec 增加本地断言：7 个可编辑字段与 4 个 fact 字段（R2 P2-5、P2b） |
 | `tests/panel-deployment.spec.tsx` | 改 | 既有面板 spec 增加本地断言（R2 P2-5） |
 | `docs/003-execution.md` | 改 | 补本地模式的执行与交付、工单终止态 |

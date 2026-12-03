@@ -446,6 +446,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
 | `tests/docs.spec.ts` | Numbered documents link only to earlier ones, every local link resolves, no document has merge conflict markers, and this document's tables list every module and every test |
 | `tests/local-git.spec.ts` | The local hub git adapter: inspection, branch names, both prepare templates against the design document, review commands and base sync commands |
+| `tests/local-deployment.spec.ts` | Local deployment resolution and its Setup problems, the empty local configuration, the GitHub entry, the local worker git configuration and its checks, and setup dispatch by mode |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

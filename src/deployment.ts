@@ -1,12 +1,14 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
 import { LIMITS } from './limits.ts'
 import { accessSync, constants, statSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Volatile } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
+import { hubGit } from './infra/local-git.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -14,6 +16,8 @@ const absolute = (description: string) => s.string().pattern(/^\//).description(
 /** Plugin configuration of the dsh-superagent entry. Volatile fields apply without a restart because dsh-superagent reads them on each use; changing `stateDir` remounts the plugin. */
 export const Config = s.object({
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
+  mode: s.union(['github', 'local']).default('github')
+    .description('Which deployment checks and Sources this installation runs: github (default) or local.'),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
     .description('Largest saved prompt configuration, in characters.').volatile(),
   admissionContextMaxPages: s.number().min(LIMITS.admissionContextMaxPages.min).max(LIMITS.admissionContextMaxPages.max).step(1).default(10)
@@ -46,14 +50,50 @@ export const GithubAccountsSchema = z.object({
   repository: z.string().trim().regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, 'owner/name').default(''),
   cli: z.string().trim().default(''),
 })
+/** Local hub configuration: the bare repository, the base branch and the identity a worker commits as. */
+export const LocalConfigSchema = z.object({
+  hub: z.string().trim().default(''),
+  upstream: z.string().trim().default(''),
+  base: z.string().trim().default('main'),
+  branchPrefix: z.string().trim().regex(/^[A-Za-z0-9._/-]+$/).default('ticket/'),
+  operator: z.string().trim().default(''),
+  authorName: z.string().trim().default(''),
+  authorEmail: z.string().trim().default(''),
+}).strict()
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
 /** Source configuration keys that affect deployment setup and trigger a restart when changed. */
-export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape) }
+export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  github: Object.keys(GithubAccountsSchema.shape), local: Object.keys(LocalConfigSchema.shape), feishu: Object.keys(FeishuBotSchema.shape),
+}
 
+export type DeploymentMode = 'github' | 'local'
+export interface GithubAccount { cli: string; login: string; noreply: string }
+/** The local hub as resolved at setup: paths and the identity workers commit as, plus the base commit read at setup time. */
+export interface LocalHub {
+  hub: string; upstream: string; base: string; branchPrefix: string
+  operator: string; authorName: string; authorEmail: string
+  /** Commit of `base` in the hub, read by `resolveLocal` from `LocalGit.inspect()`. */
+  baseSha: string
+}
+/**
+ * The resolved deployment. A field is present only for the mode that resolves it: `repository` and `github` for GitHub,
+ * `local` for a local hub. GitHub-only code calls `githubDeployment()` once instead of asserting at every read.
+ */
 export interface Deployment extends Machine {
-  repository: string
-  github: { cli: string; login: string; noreply: string }
+  mode: DeploymentMode
   feishu?: FeishuBot
+  repository?: string
+  github?: GithubAccount
+  local?: LocalHub
+}
+export type GithubDeployment = Deployment & { mode: 'github'; repository: string; github: GithubAccount }
+export type LocalDeployment = Deployment & { mode: 'local'; local: LocalHub }
+/** The entry of GitHub-only code: refuses a local deployment or missing fields with one message, once, at the call site. */
+export function githubDeployment(deployment: Deployment): GithubDeployment {
+  if (deployment.mode !== 'github' || deployment.repository === undefined || deployment.github === undefined) {
+    throw new Error(`This operation requires a GitHub deployment; this installation runs in ${deployment.mode} mode`)
+  }
+  return deployment as GithubDeployment
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
 
@@ -83,8 +123,8 @@ function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
   const result = schema.safeParse(value)
   return result.success ? result.data : undefined
 }
-/** Verify the agent's GitHub CLI identity and push access to the configured repository. */
-export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
+/** Verifies the agent's GitHub CLI identity and push access to the configured repository. */
+async function resolveGithub(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<GithubDeployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
   const remote = accounts.repository
@@ -102,7 +142,39 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  return { ...machine, mode: 'github', repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+}
+/** GitHub entry with the signature existing callers and `tests/deployment.spec.ts` use; the body moved to `resolveGithub`. */
+export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<GithubDeployment> {
+  return resolveGithub(machine, github, probe, path)
+}
+
+/** The OS user name, or an empty string when the host reports none. */
+function osUser(): string {
+  try { return userInfo().username } catch { return '' }
+}
+/**
+ * Resolves a local hub: its paths, the operator, and the commit identity workers will use.
+ * Each failing check becomes a Setup problem with place `local`; the hub itself is only read, never created.
+ */
+export async function resolveLocal(machine: Machine, local: unknown, probe: Probe, _path?: string): Promise<LocalDeployment> {
+  const config = LocalConfigSchema.parse(local ?? {})
+  const { hub } = config
+  if (!hub) throw new SetupError('localHubUnset')
+  if (!isAbsolute(hub)) throw new SetupError('localHubNotAbsolute', { hub })
+  try { if (!statSync(hub).isDirectory()) throw new Error('not a directory') } catch { throw new SetupError('localHubUnreadable', { hub }) }
+  // The deployment probe runs in `stateDir`; the hub is named with `--git-dir`, so a `cwd` of the hub itself never leaks into the worker's environment.
+  const git = hubGit({ hub, base: config.base, branchPrefix: config.branchPrefix }, argv => probe(argv))
+  const { bare, baseSha } = await git.inspect()
+  if (!bare) throw new SetupError('localHubNotBare', { hub })
+  if (!baseSha) throw new SetupError('localBaseMissing', { base: config.base })
+  const operator = config.operator || osUser()
+  if (!operator) throw new SetupError('localOperatorUnset')
+  const authorName = config.authorName || operator
+  const authorEmail = config.authorEmail || `${operator}@localhost`
+  if (!authorEmail.includes('@') || /\s/.test(authorEmail)) throw new SetupError('localAuthorInvalid', { email: authorEmail })
+  return { ...machine, mode: 'local', local: {
+    hub, upstream: config.upstream, base: config.base, branchPrefix: config.branchPrefix, operator, authorName, authorEmail, baseSha } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })

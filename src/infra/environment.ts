@@ -7,7 +7,7 @@ import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node
 import { realpathSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import type { Deployment } from '../deployment.ts'
+import type { GithubDeployment, LocalDeployment } from '../deployment.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
 
@@ -75,9 +75,12 @@ async function own(file: string, text: string, mode = 0o644): Promise<void> {
 /**
  * Atomically writes worker CLI shims and the isolated git configuration file into the state directory, refusing to overwrite foreign files.
  * Each shim strips the shim directory from PATH before exec so wrapper scripts resolving `gh` or `lark-cli` by name reach the real binary.
+ * Local mode leaves out the GitHub credential helper and the `gh` forwarder, and writes the configured commit identity into `[user]`.
  */
-export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'repository' | 'github' | 'feishu'>, blockedCommands: readonly string[]): Promise<void> {
-  const { stateDir, repository, github, feishu } = deployment
+export async function writeEnvironment(deployment: GithubDeployment | LocalDeployment, blockedCommands: readonly string[]): Promise<void> {
+  const { stateDir, feishu } = deployment
+  const github = deployment.mode === 'github' ? deployment.github : undefined
+  const local = deployment.mode === 'local' ? deployment.local : undefined
   const dir = workerBin(stateDir)
   await mkdir(dir, { recursive: true })
   const before = await readdir(dir)
@@ -97,19 +100,22 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
   ].join('\n')
   const run = (program: string): string => `${withoutShims}\nexec ${shellQuote(program)} "$@"`
   const fail = (message: string): string => `echo ${shellQuote(message)} >&2\nexit 1`
-  await shim('gh', run(github.cli))
+  await shim('gh', github ? run(github.cli) : fail('gh is unavailable: this installation runs in local mode and has no GitHub account.'))
   await shim('lark-cli', feishu ? run(feishu.cli) : fail('lark-cli is unavailable: this installation has no Feishu bot.'))
   for (const name of new Set(blockedCommands.filter(name => !WORKER_COMMANDS.includes(name)))) {
-    await shim(name, fail(`${name} is blocked in this installation; use gh, which acts as ${github.login}.`))
+    await shim(name, fail(github ? `${name} is blocked in this installation; use gh, which acts as ${github.login}.`
+      : `${name} is blocked in this installation; local mode has no GitHub account.`))
   }
   for (const name of before) if (!kept.has(name)) await unlink(join(dir, name))
   await own(workerGitConfig(stateDir), [
     MARKER,
     // Make git refuse to commit without an explicit identity set by the worker instead of guessing from the operator's OS user.
     '[user]', '\tuseConfigOnly = true',
+    ...local ? [`\tname = ${gitQuote(local.authorName)}`, `\temail = ${gitQuote(local.authorEmail)}`] : [],
     '[credential]', '\thelper =',
-    '[credential "https://github.com"]', `\thelper = ${gitQuote(credentialHelper(github.cli))}`,
-    '[url "https://github.com/"]', '\tinsteadOf = git@github.com:', '\tinsteadOf = ssh://git@github.com/',
+    // GitHub mode clears the operator's helper and supplies the agent CLI; local mode has no GitHub credential to lend the worker.
+    ...github ? ['[credential "https://github.com"]', `\thelper = ${gitQuote(credentialHelper(github.cli))}`,
+      '[url "https://github.com/"]', '\tinsteadOf = git@github.com:', '\tinsteadOf = ssh://git@github.com:'] : [],
     // Include Git LFS filters because the operator's global gitconfig (which usually holds them) is ignored.
     '[filter "lfs"]', '\tclean = git-lfs clean -- %f', '\tsmudge = git-lfs smudge -- %f', '\tprocess = git-lfs filter-process', '\trequired = true',
   ].join('\n') + '\n')
@@ -134,11 +140,31 @@ export async function runAsWorker(subprocess: SubprocessRuntime, argv: string[],
   throw new CliError(read(handle.collected.stderr).trim() || `${argv.join(' ')} ${ended}`, undefined, exitCode ?? undefined)
 }
 
-/** Verifies that worker git invocations resolve the deployment's GitHub credential helper. */
-export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 'stateDir'>, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
-  const { github, stateDir } = deployment
+/** Verifies the worker git environment: GitHub mode resolves the deployment's credential helper, local mode asserts the opposite. */
+export async function verifyEnvironment(deployment: GithubDeployment | LocalDeployment, subprocess: SubprocessRuntime, signal: AbortSignal): Promise<void> {
+  const { stateDir } = deployment
+  const timeout = () => AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+  if (deployment.mode === 'local') {
+    const { local } = deployment
+    // Commands exit with 1 when a key has no value; treat that as the empty output the assertions below check.
+    const read = (argv: string[]): Promise<string> => runAsWorker(subprocess, argv, stateDir, timeout())
+      .catch((error: unknown) => { if (error instanceof CliError && error.exitCode === 1) return ''; throw error })
+    const equal = async (argv: string[], expected: string, check: string): Promise<void> => {
+      if ((await read(argv)).trim() !== expected) throw new SetupError('localEnvironmentWrong', { check })
+    }
+    // `-z` separates fields with NUL and never quotes paths; a URL-scoped helper must not survive from the operator's config.
+    await equal(['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], '', 'the GitHub credential helper must be empty')
+    await equal(['git', 'config', '--get', 'user.useConfigOnly'], 'true', 'user.useConfigOnly must be true')
+    await equal(['git', 'config', '--get', 'user.name'], local.authorName, `user.name must be ${local.authorName}`)
+    await equal(['git', 'config', '--get', 'user.email'], local.authorEmail, `user.email must be ${local.authorEmail}`)
+    if (!(await read(['git', 'config', '--get-regexp', '^filter\\.lfs\\.'])).trim()) {
+      throw new SetupError('localEnvironmentWrong', { check: 'the Git LFS filters must be configured' })
+    }
+    return
+  }
+  const { github } = deployment
   // `-z` separates fields with NUL and never quotes paths.
-  const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], stateDir, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')).split('\0')
+  const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], stateDir, timeout()).catch(() => '')).split('\0')
   if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
 }
 

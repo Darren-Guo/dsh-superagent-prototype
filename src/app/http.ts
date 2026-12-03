@@ -12,7 +12,7 @@ import { policyVersion } from '../policy.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
-import { githubDeployment, type Deployment, type Machine } from '../deployment.ts'
+import { githubDeployment, type Deployment, type DeploymentMode, type Machine } from '../deployment.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -45,7 +45,12 @@ export interface HttpHost {
   readonly ready: Promise<void>
   /** Resolved deployment; throws if read while waiting for setup (`!configured()`). */
   readonly deployment: Deployment
+  /** Which deployment mode this installation runs. */
+  readonly mode: DeploymentMode
+  /** The merged setup row shown to consumers that only render one problem. */
   readonly setupProblem?: SetupProblem | undefined
+  /** Setup's own failure, without a refused Source registration: for the panel, which shows the two apart. */
+  readonly deploymentProblem?: SetupProblem | undefined
   /** A Source registration the mode refused, such as the GitHub Source in local mode; separate from setup's own failures. */
   readonly sourceProblem?: SetupProblem | undefined
   readonly feishuProblem?: SetupProblem | undefined
@@ -98,13 +103,16 @@ function machineView({ stateDir, promptMaxChars, admissionContextMaxPages, admis
 }
 function setupView(runtime: HttpHost) {
   const resolved = runtime.configured() ? runtime.deployment : undefined
-  // The derived account rows exist only in GitHub mode; the panel's local rows arrive with the local Source.
+  const local = resolved?.mode === 'local' ? resolved.local : undefined
   const github = resolved?.mode === 'github' ? githubDeployment(resolved) : undefined
   return {
     machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
-    // `problem` stays the one row the panel already shows; the registration cause is separate so a later panel can tell the two apart.
+    // Only local mode adds `mode`; the GitHub shape stays as it was. `problem` stays the merged row for old consumers.
+    ...(runtime.mode === 'local' ? { mode: 'local' as const } : {}),
     ...(runtime.sourceProblem ? { sourceProblem: runtime.sourceProblem } : {}),
-    accounts: github ? { repository: github.repository, agent: github.github.login, feishu: github.feishu ? { appId: github.feishu.appId, brand: github.feishu.brand, botId: github.feishu.botId, name: github.feishu.name } : null } : null,
+    accounts: local ? { mode: 'local' as const, local: { hub: local.hub, upstream: local.upstream, base: local.base,
+      operator: local.operator, authorName: local.authorName, authorEmail: local.authorEmail } }
+      : github ? { repository: github.repository, agent: github.github.login, feishu: github.feishu ? { appId: github.feishu.appId, brand: github.feishu.brand, botId: github.feishu.botId, name: github.feishu.name } : null } : null,
   }
 }
 /** Build the `/orchestrator/api/state` response consumed by the management panel and `scripts/dsh-superagent status` (`docs/006-deployment.md`). */
@@ -116,7 +124,7 @@ export function stateView(runtime: HttpHost) {
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links() })
 const setupState = (runtime: HttpHost): SetupState => ({ deployment: runtime.configured() ? runtime.deployment : undefined,
-  problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem })
+  problem: runtime.setupProblem, sourceProblem: runtime.sourceProblem, feishuProblem: runtime.feishuProblem })
 export type StateView = ReturnType<typeof stateView>
 /** Builds a ticket's detail view; `environment` is empty while waiting for setup because it requires the resolved deployment. */
 function ticketPage(runtime: HttpHost, id: string) {
@@ -161,7 +169,7 @@ function routes(runtime: HttpHost): Routes {
   return {
     'GET state': () => stateView(runtime),
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
-      executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem),
+      executorLoad(store, runtime.executor.activeCount()), runtime.deploymentProblem ?? runtime.feishuProblem, runtime.sourceProblem),
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),

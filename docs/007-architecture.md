@@ -454,6 +454,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/local-request.spec.ts` | `LocalRequests.submit`: accepted, delivered, queued and duplicate outcomes, a retried request, the not-admissible refusal and an incomplete setup |
 | `tests/local-tools.spec.ts` | `orchestrator_request` registered in local mode only, the Eval read schema without file or directory locally, and worker tools without a GitHub context |
 | `tests/local-hub.spec.ts` | The local entry end to end on a real bare hub: request to ticket, duplicate retry and restart, delivery of a follow-up, the prepared directory, the completed ending and the failing gh shim |
+| `tests/panel-local.spec.tsx` | Local mode on the panel: the local Source card with its fields and facts, the refused-registration problem apart from a failed deployment check, and an empty local configuration still rendering |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

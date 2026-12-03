@@ -10,3 +10,13 @@
 # Feishu is optional: uncomment to enable its Source, then set the bot's lark-cli on the Feishu Source.
 # - id: dsh-superagent-feishu
 #   disabled: false
+
+# Local mode: replace the dsh-superagent entry above with this one, and keep the GitHub Source plugin disabled.
+# The local Source is registered by dsh-superagent itself; configure its hub on the local card of the Source settings
+# after the restart. Local mode has no repository resources and never pushes upstream.
+# - id: dsh-superagent
+#   config:
+#     stateDir: <absolute path, for example /home/me/.dsh/state/superagent>
+#     mode: local
+# - id: dsh-superagent-github
+#   disabled: true

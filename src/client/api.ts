@@ -118,6 +118,15 @@ export function caller(messages: () => ApiMessages): Call {
 
 export type StateView = ApiResponse<'GET state'>
 export type SetupView = StateView['setup']
+export type SetupAccounts = NonNullable<SetupView['accounts']>
+export type LocalSetupAccounts = Extract<SetupAccounts, { mode: 'local' }>
+export type GithubSetupAccounts = Exclude<SetupAccounts, LocalSetupAccounts>
+/** The local deployment's account rows, or undefined in GitHub mode and before setup. */
+export const localAccountsOf = (accounts: SetupView['accounts'] | undefined): LocalSetupAccounts | undefined =>
+  accounts && 'mode' in accounts && accounts.mode === 'local' ? accounts : undefined
+/** The GitHub account rows, or undefined in local mode and before setup. */
+export const githubAccountsOf = (accounts: SetupView['accounts'] | undefined): GithubSetupAccounts | undefined =>
+  accounts && !('mode' in accounts) ? accounts : undefined
 export type SettingsView = ApiResponse<'GET settings'>
 export type Settings = { [B in keyof SettingsView['blocks']]: SettingsView['blocks'][B]['value'] }
 export type SourceView = SettingsView['sources'][number]

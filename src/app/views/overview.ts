@@ -35,7 +35,8 @@ export function evalsHealth(store: Store, now = Date.now()): Health {
  * Builds the operator overview: active system problems, tickets awaiting human action, executor load, and 24-hour trigger flow.
  * @param setup - Setup problem to surface first (where setup stopped, or a Source paused by setup).
  */
-export function overview(host: ViewHost, health: HealthMap, policyVersionValue: string, load: ExecutorLoad, setup?: SetupProblem) {
+export function overview(host: ViewHost, health: HealthMap, policyVersionValue: string, load: ExecutorLoad, setup?: SetupProblem,
+  sourceRegistration?: SetupProblem) {
   const { store, sources } = host
   const view = snapshot(host)
   const settings = store.settings()
@@ -47,6 +48,8 @@ export function overview(host: ViewHost, health: HealthMap, policyVersionValue: 
   const sourceParts = new Set(instances.flatMap(instance => sources.kind(instance.kind)?.health ?? []))
   const problems = [
     ...(setup ? [{ kind: 'setup' as const, ...setup }] : []),
+    // A Source the mode refused is not a failed deployment check: the panel words and links it apart.
+    ...(sourceRegistration ? [{ kind: 'source-registration' as const, ...sourceRegistration }] : []),
     ...(running.length ? [] : [{ kind: 'no-source' as const }]),
     // Only allowed senders can originate work, so empty allowlists mean no request can ever become a ticket.
     ...(anyoneAllowed(settings) ? [] : [{ kind: 'no-allowed' as const }]),

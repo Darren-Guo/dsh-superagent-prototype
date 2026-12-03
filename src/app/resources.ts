@@ -12,6 +12,7 @@ import { threadTitle } from './views/records.ts'
 import { transcriptEntry } from './context.ts'
 import { builtInParts, defaultPrompts } from './prompts.ts'
 import type { Context } from '@deepseek-ai/cordis'
+import type { DeploymentMode } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { PromptVersion, Prompts } from './prompts.ts'
 import type { Sessions } from './sessions.ts'
@@ -53,10 +54,16 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'feishu/<trigger-id>/…', holds: 'a Feishu original, as the dsh-superagent-feishu skill describes', executor: true },
   { name: 'github/…', holds: 'a GitHub original, as the dsh-superagent-github skill describes', executor: true },
 ]
-export const resourceGrammar = (executor: boolean): string => RESOURCES.filter(resource => !executor || resource.executor)
+/** Resources a deployment mode offers: local mode has no repository, so the GitHub originals are not listed. */
+export const resourcesOf = (mode: DeploymentMode): readonly { name: string; holds: string; executor?: true }[] =>
+  RESOURCES.filter(resource => mode !== 'local' || !resource.name.startsWith('github/'))
+export const resourceGrammar = (executor: boolean, mode: DeploymentMode = 'github'): string =>
+  resourcesOf(mode).filter(resource => !executor || resource.executor)
   .map(resource => `${resource.name}: ${resource.holds}`).join('; ')
 
 export interface ResourceHost {
+  /** The deployment mode; local mode has no repository resources. */
+  readonly mode: DeploymentMode
   readonly store: Pick<Store, 'get' | 'settings' | 'triggers' | 'tickets' | 'threads' | 'read' | 'decisions' | 'replyStatus'>
   readonly pages: TextCache
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'skills' | 'defaultChanged'>
@@ -299,6 +306,8 @@ const ROUTES: readonly Route[] = [
 export async function readResource(host: ResourceHost, resource: string, offset: number, limit: number | undefined, ticketId?: string,
   signal?: AbortSignal) {
   const name = resource.replace(/^event\//, 'trigger/').replace(/^task\//, 'ticket/').replace(/^observation\//, 'decision/')
+  // Local mode has no GitHub account or repository; its GitHub originals are not registered, so a reference is unknown.
+  if (host.mode === 'local' && name.startsWith('github/')) throw new Error('Unknown context resource: this installation has no GitHub resources')
   const route = ROUTES.find(([route]) => route.endsWith('/') ? name.startsWith(route) : name === route)
   if (!route) throw new Error('Unknown context resource')
   const sessionId = ticketId ? workerSessionId(ticketId) : host.masterId

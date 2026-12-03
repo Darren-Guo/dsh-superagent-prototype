@@ -68,6 +68,19 @@ describe('the local entry, end to end on a real bare hub', () => {
       expect(trigger).toMatchObject({ source: 'local', human: true, addressed: 'direct', actor: { source: 'local', id: 'operator' },
         threads: [{ source: 'local', id: String(accepted.thread).slice('local:'.length) }] })
       expect(first.runtime.store.decisions.byThread(String(accepted.thread))[0]).toMatchObject({ kind: 'accept', ticketId })
+      // The state view carries the local mode facts, and GET sources lists the local card with its configuration.
+      const state = await first.api('GET', 'state')
+      expect(state.body.setup).toMatchObject({ mode: 'local', accounts: { mode: 'local', local: { hub: bare, upstream: '', base: 'main',
+        operator: 'operator', authorName: 'Local Bot', authorEmail: 'bot@local' } } })
+      const sources = await first.api('GET', 'sources')
+      const localCard = (sources.body as unknown as { id: string; installed: boolean; enabled: boolean; state: string }[])
+        .find(source => source.id === 'local')
+      expect(localCard).toMatchObject({ installed: true, enabled: true, state: 'ready' })
+      const settings = await first.api('GET', 'settings')
+      const localBlock = (settings.body.sources as { id: string; value: { config: { hub: string } }; restarts: string[] }[])
+        .find(source => source.id === 'local')
+      expect(localBlock).toMatchObject({ value: { config: { hub: bare } } })
+      expect(localBlock!.restarts).toEqual(['hub', 'upstream', 'base', 'branchPrefix', 'operator', 'authorName', 'authorEmail'])
       // A retry of the same call is the same Trigger and the same ticket.
       expect(await request(first, { request: 'Add a README', worktree_name: 'add-readme' }))
         .toMatchObject({ state: 'duplicate', decision: 'accept', ticket: { ticket_id: ticketId } })

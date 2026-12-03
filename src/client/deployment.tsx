@@ -6,12 +6,12 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ConfigPageForm } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { LIMITS } from '../limits.ts'
-import type { SetupView } from './api.ts'
+import { githubAccountsOf, localAccountsOf, type SetupView } from './api.ts'
 import { InfoTip, Input } from './controls.tsx'
 import { SaveBar, useDraft } from './draft.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { Field, Fields } from './settings-kit.tsx'
-import { setupText, type T } from './text.ts'
+import { setupProblemOf, setupText, type T } from './text.ts'
 import { CheckSetupButton, Hint, KeyValues, Section, SetupMessage } from './widgets.tsx'
 
 export type DeploymentForm = ConfigPageForm | undefined
@@ -45,6 +45,9 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
       return { revision: revision + 1, restarting: false }
     } })
   const accounts = setup.accounts
+  const local = localAccountsOf(accounts)
+  const github = githubAccountsOf(accounts)
+  const problem = setupProblemOf(setup)
   // Remote browsers (`memory` mode) are read-only; `unavailable` indicates `dsh-superagent` is still starting.
   const readOnlyHint = !form ? t('deploymentNoForms') : snapshot?.mode === 'memory' ? t('deploymentReadOnly')
     : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
@@ -53,18 +56,24 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
     <Input type="number" min={LIMITS[key].min} max={LIMITS[key].max} step={1} value={draft.value[key]} disabled={!editable}
       onChange={event => draft.edit({ ...draft.value, [key]: event.target.value })} />
   </Field>
-  const feishu = accounts?.feishu ? accounts.feishu.name || accounts.feishu.botId
+  const feishu = github?.feishu ? github.feishu.name || github.feishu.botId
     : setup.feishuProblem ? setupText(t, setup.feishuProblem) : t('deploymentFeishuNone')
   return <form className="dt-form" onSubmit={event => { void draft.submit(event) }}>
     <Fields disabled={draft.busy}>
       <Hint>{t('deploymentIntro')}</Hint>
-      {setup.problem && <div className="dt-row-buttons">
-        <p className="dt-error" role="status"><SetupMessage problem={setup.problem} lead /></p><CheckSetupButton />
+      {problem && <div className="dt-row-buttons">
+        <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>
+        {setup.sourceProblem && <Hint>{t('deploymentSourceProblem')}</Hint>}
+        <CheckSetupButton />
       </div>}
-      {showAccounts && <Section title={t('deploymentDerived')} hint={t('deploymentDerivedHint')}>
-        <KeyValues rows={[[t('deploymentRepository'), accounts?.repository ?? '—'],
-          [t('deploymentAgent'), accounts ? `@${accounts.agent}` : '—'], [t('deploymentFeishu'), feishu]]} />
-        <Hint>{t('deploymentAccountsWhere')}</Hint>
+      {showAccounts && <Section title={local ? t('deploymentLocal') : t('deploymentDerived')}
+        hint={local ? t('deploymentLocalHint') : t('deploymentDerivedHint')}>
+        {local ? <KeyValues rows={[[t('deploymentLocalHub'), local.local.hub || '—'],
+          [t('deploymentLocalUpstream'), local.local.upstream || '—'], [t('deploymentLocalBase'), local.local.base],
+          [t('deploymentLocalOperator'), local.local.operator]]} />
+          : <KeyValues rows={[[t('deploymentRepository'), github?.repository ?? '—'],
+            [t('deploymentAgent'), github ? `@${github.agent}` : '—'], [t('deploymentFeishu'), feishu]]} />}
+        <Hint>{local ? t('deploymentLocalWhere') : t('deploymentAccountsWhere')}</Hint>
       </Section>}
       <Section title={t('deploymentMachine')}>
         {readOnlyHint && <Hint>{readOnlyHint}</Hint>}

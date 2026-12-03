@@ -19,7 +19,10 @@ function harness(options: { receives?: ('stored' | 'duplicate' | string[])[]; ou
   const decisions = new Map<string, Decision>()
   const threads = new Map<string, unknown>()
   const triggerIds: string[] = []
-  const describe = vi.fn()
+  const describe = vi.fn((key: string, patch: { label?: string }) => {
+    const row = threads.get(key) as { meta: Record<string, unknown> } | undefined
+    if (row && patch.label !== undefined) row.meta = { ...row.meta, label: patch.label }
+  })
   const decide = vi.fn((_triggerId: string, _outcome: unknown): Decision => {
     const next = options.outcomes?.shift() ?? 'accepted'
     if (next === 'notAdmissible') throw new UserError('notAdmissible', { reason: 'not_a_member' })
@@ -37,7 +40,8 @@ function harness(options: { receives?: ('stored' | 'duplicate' | string[])[]; ou
       triggerIds.push(trigger.id)
       const next = options.receives?.shift() ?? 'stored'
       if (next === 'duplicate') return 'duplicate'
-      threads.set(threadKey(trigger.threads[0]!), { key: threadKey(trigger.threads[0]!) })
+      const thread = threadKey(trigger.threads[0]!)
+      if (!threads.has(thread)) threads.set(thread, { key: thread, meta: {} })
       dispositions.set(trigger.id, { fanout: Array.isArray(next) ? next : [], at: trigger.at })
       return 'stored'
     },
@@ -96,12 +100,24 @@ describe('LocalRequests.submit', () => {
     expect(retried).toMatchObject({ state: 'duplicate', ticket: { ticket_id: 't1' }, reason: expect.stringContaining('t1') })
     expect(h.decide).toHaveBeenCalledTimes(1)
   })
-  it('writes the thread label only when the thread is created', () => {
+  it('names the thread by the request\'s first line, and only while it has no label', () => {
     const h = harness({ receives: ['stored', ['t1']] })
-    const first = h.local.submit(args({ title: 'First topic' }))
+    const first = h.local.submit(args({ title: 'Ticket title' }))
     h.local.submit(args({ request: 'Also fix the colour', thread: first.thread }))
     expect(h.describe).toHaveBeenCalledTimes(1)
-    expect(h.describe).toHaveBeenCalledWith(first.thread, expect.objectContaining({ label: 'First topic' }))
+    expect(h.describe).toHaveBeenCalledWith(first.thread, expect.objectContaining({ label: 'Please fix the button' }))
+  })
+  it('falls back to the title when the request\'s first line is empty', () => {
+    const h = harness()
+    h.local.submit(args({ request: '\nSecond line', title: 'Given title' }))
+    expect(h.describe).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ label: 'Given title' }))
+  })
+  it('fills a thread row that exists without a label', () => {
+    const h = harness()
+    const key = localThreadKey({ request: 'Please fix the button', conversation: MASTER })
+    h.threads.set(key, { key, meta: {} })
+    h.local.submit(args())
+    expect(h.describe).toHaveBeenCalledWith(key, expect.objectContaining({ label: 'Please fix the button' }))
   })
   it('answers a duplicate recorded without a decision without inventing one', () => {
     const h = harness({ receives: ['duplicate'] })

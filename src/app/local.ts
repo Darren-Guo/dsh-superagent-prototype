@@ -45,6 +45,9 @@ const firstLine = (request: string): string => {
   const line = request.split('\n')[0]!.trim()
   return (line || request.trim()).slice(0, 200)
 }
+/** The thread's label: the request's first line, truncated; an empty first line falls back to the explicit title. */
+const threadLabel = (request: string, title?: string): string =>
+  request.split('\n')[0]!.trim().slice(0, 200) || (title ?? request.trim()).slice(0, 200)
 /**
  * Records the operator's requests from the main Session. A request is delivered before it is accepted, so a retry is a
  * duplicate and a follow-up reaches the ticket that owns its thread; only a request no ticket owns is accepted here.
@@ -61,14 +64,14 @@ export class LocalRequests {
     const trigger = localTrigger(input, local, local.operator)
     const thread = localThreadKey(input)
     const key = threadKey(trigger.threads[0]!)
-    const created = !this.host.store.threads.get(key)
     const title = args.title || firstLine(args.request)
     const name = args.worktree_name || `ticket-${localRequestDigest(args.request)}`
     // The main Session hears its own request only through this tool's result, never as a follow-up relay to itself.
     const received = this.host.quietly(() => this.host.receive(trigger))
     if (received === 'filtered') throw new Error('The local Source filtered this request; check its Policy in the management panel')
-    // Only the first message names a thread: a follow-up must not replace the topic label with its own first line.
-    if (created) this.host.store.threads.describe(key, { label: title,
+    // A thread is named by the request's own first line, and only once: a follow-up must not rename the topic.
+    // A thread row that exists without a label (an earlier run that failed before writing it) is filled in here.
+    if (!this.host.store.threads.get(key)?.meta?.label) this.host.store.threads.describe(key, { label: threadLabel(args.request, args.title),
       facts: { conversation: { value: this.host.masterId }, base: { value: String(trigger.meta.base ?? local.base) } } })
     if (received === 'duplicate') return this.repeat(trigger, thread)
     const owners = followupOwners(trigger, this.host.store)

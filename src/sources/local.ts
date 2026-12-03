@@ -86,6 +86,13 @@ const FIELDS: FieldSpec[] = [
   { key: 'authorEmail', type: 'text', label: text('提交作者邮箱', 'Author email'),
     hint: text('worker 提交的作者邮箱；空则 <操作者>@localhost。', 'The author email worker commits use; <operator>@localhost when empty.') },
 ]
+// Resolved values shown beside the form: the hub path, the base with its short commit, the operator and the upstream state.
+const FACT_FIELDS: FieldSpec[] = [
+  { key: 'localHub', type: 'fact', label: text('hub 路径', 'Hub path') },
+  { key: 'localBase', type: 'fact', label: text('起点分支与短 sha', 'Base and short sha') },
+  { key: 'localOperator', type: 'fact', label: text('操作者', 'Operator') },
+  { key: 'localUpstream', type: 'fact', label: text('上游', 'Upstream') },
+]
 const LocalPolicySchema = z.object({
   allowed: z.array(z.object({ id: z.string().min(1), name: z.string().trim().max(100).optional() }).strict())
     .refine(users => new Set(users.map(user => user.id)).size === users.length, 'Duplicate users').default([]),
@@ -104,13 +111,13 @@ export function createLocalKind(host: LocalKindHost): SourceKind<LocalConfig> {
     description: text('操作者在主会话里直接提出的请求；本地 hub 是唯一的交付物。',
       'Requests the operator makes in the main conversation; the local hub is the only delivery.'),
     schema: LocalConfigSchema,
-    fields: FIELDS,
+    fields: [...FIELDS, ...FACT_FIELDS],
     // The four values the panel shows once setup resolved them; nothing is promised before that.
     facts: (deployment): Record<string, Localized | string> => {
       if (deployment?.mode !== 'local' || !deployment.local) return {}
       const { local } = deployment
-      return { hub: local.hub, base: `${local.base} @ ${local.baseSha.slice(0, 7)}`, operator: local.operator,
-        upstream: local.upstream || { zh: '未填', en: 'not set' } }
+      return { localHub: local.hub, localBase: `${local.base} @ ${local.baseSha.slice(0, 7)}`, localOperator: local.operator,
+        localUpstream: local.upstream || { zh: '未填', en: 'not set' } }
     },
     health: [],
     scope: () => ({ listened: true, observed: false }),

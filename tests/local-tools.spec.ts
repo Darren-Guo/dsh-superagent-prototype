@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { executorTools, type ExecutorToolsHost } from '../src/app/tools/executor.ts'
 import { mainTools, type MainToolsHost } from '../src/app/tools/main.ts'
+import { readResource, resourceGrammar, resourcesOf } from '../src/app/resources.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { LocalRequests } from '../src/app/local.ts'
 
@@ -9,7 +10,7 @@ const ticket = { id: 't1', title: 'Ticket', decisionId: 'd1', mandate: { strengt
   undelivered: [], createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z', origin: { triggerId: 'x', triggerIds: ['x'] } } as unknown as Ticket
 const local = { submit: vi.fn() } as unknown as Pick<LocalRequests, 'submit'>
 /** Only what building the tool lists touches; the tools themselves are not executed here. */
-const mainHost = (withLocal: boolean): MainToolsHost => ({ resources: {}, sessions: {}, settings: {},
+const mainHost = (withLocal: boolean): MainToolsHost => ({ resources: { mode: withLocal ? 'local' : 'github' }, sessions: {}, settings: {},
   ...(withLocal ? { local } : {}) } as unknown as MainToolsHost)
 
 describe('orchestrator_request registration', () => {
@@ -42,6 +43,20 @@ describe('orchestrator_eval_read by mode', () => {
   })
 })
 
+describe('resources by mode', () => {
+  it('offers the GitHub originals in GitHub mode and not in local mode', () => {
+    expect(resourceGrammar(false)).toContain('github/')
+    expect(resourceGrammar(true, 'local')).not.toContain('github/')
+    expect(resourcesOf('local').some(resource => resource.name.startsWith('github/'))).toBe(false)
+    expect(resourcesOf('github').some(resource => resource.name.startsWith('github/'))).toBe(true)
+    expect(resourcesOf('local').some(resource => resource.name === 'tickets')).toBe(true)
+  })
+  it('refuses a GitHub original read in local mode', async () => {
+    await expect(readResource({ mode: 'local' } as never, 'github/acme/widgets', 0, undefined))
+      .rejects.toThrow('no GitHub resources')
+  })
+})
+
 describe('worker tools without a GitHub context', () => {
   const reportHost = (github?: unknown): ExecutorToolsHost => {
     const updated = { ...ticket, attention: undefined }
@@ -49,7 +64,7 @@ describe('worker tools without a GitHub context', () => {
       engine: { report: vi.fn(() => updated) } as never,
       store: { tickets: { get: () => ticket }, atomic: <T>(work: () => T): T => work() } as never,
       sessions: { relay: vi.fn() } as never,
-      resources: {} as never,
+      resources: { mode: 'local' } as never,
       sendReplies: vi.fn(),
       ...(github ? { github } : {}),
     } as unknown as ExecutorToolsHost

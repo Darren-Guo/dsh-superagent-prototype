@@ -92,6 +92,27 @@ it('renders the Deployment page with the derived accounts in the Plugin Manager,
   expect(text()).toContain(zh.hostNotRunning)
 })
 
+it('shows the local deployment rows in the Plugin Manager instead of the GitHub accounts', async () => {
+  server.mode = 'local'
+  server.setup = { ...server.setup, mode: 'local', problem: null,
+    accounts: { mode: 'local', local: { hub: '/srv/project.git', upstream: '', base: 'main', operator: 'operator',
+      authorName: 'Local Bot', authorEmail: 'bot@local' } } }
+  server.form = fakeForm().form
+  let container = document.createElement('div')
+  let root = createRoot(container)
+  onTestFinished(() => { act(() => { root.unmount() }); container.remove() })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  const form = server.form
+  await act(async () => { root.render(<PluginConfig t={translator(zh)} view="page" form={form && { state: form.getSnapshot(),
+    mutate: form.mutate }} />) })
+  await settle()
+  for (const row of [`${zh.deploymentLocalHub}/srv/project.git`, `${zh.deploymentLocalUpstream}—`, `${zh.deploymentLocalBase}main`,
+    `${zh.deploymentLocalOperator}operator`]) expect(text()).toContain(row)
+  expect(text()).toContain(zh.deploymentLocalWhere)
+  expect(text()).not.toContain(zh.deploymentRepository)
+  expect(text()).not.toContain(zh.deploymentAgent)
+})
+
 it('tells a dsh-superagent that is starting from a browser that cannot write on the Deployment page', async () => {
   const { form: shared, publish } = fakeForm()
   server.form = shared

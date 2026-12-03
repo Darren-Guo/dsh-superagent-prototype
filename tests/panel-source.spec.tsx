@@ -2,6 +2,7 @@
 // The Source status and settings.
 import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { githubAccountsOf } from '../src/client/api.ts'
 import { zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
 import { server, problemOf, droppedReply } from './fixtures/panel-server.ts'
@@ -154,7 +155,7 @@ it('points a setup problem at the settings that fix it', async () => {
 
 it('shows a failed Feishu bot check as a problem of the Feishu Source only, with a check after a fix outside dsh-superagent', async () => {
   server.setup = { ...server.setup, feishuProblem: problemOf('feishuBotNotReady', { app: 'cli_bot', status: 'missing' }),
-    accounts: { ...server.setup.accounts!, feishu: null } }
+    accounts: { ...githubAccountsOf(server.setup.accounts)!, feishu: null } }
   await mount()
   expect(text()).toContain(zh.problemSetupFeishu)
   expect(text()).not.toContain('飞书 来源异常')
@@ -173,7 +174,7 @@ it('shows a failed Feishu bot check as a problem of the Feishu Source only, with
 })
 
 it('leaves Feishu out of a GitHub-only deployment', async () => {
-  server.setup = { ...server.setup, accounts: { ...server.setup.accounts!, feishu: null } }
+  server.setup = { ...server.setup, accounts: { ...githubAccountsOf(server.setup.accounts)!, feishu: null } }
   server.settings = { ...server.settings, sources: { ...server.settings.sources, feishu: { enabled: false, config: {} } } }
   at({ page: 'settings', query: { group: 'prompts' } })
   await mount()
@@ -284,3 +285,36 @@ it('reads the settings again as soon as dsh-superagent answers after a save rest
   expect(field('智能体的 GitHub CLI').matches(':disabled')).toBe(false)
   expect(field<HTMLInputElement>('智能体的 GitHub CLI').value).toBe('/opt/bin/gh-agent')
 })
+
+const localAccounts = { mode: 'local' as const, local: { hub: '/srv/project.git', upstream: '', base: 'main', operator: 'operator',
+  authorName: 'Local Bot', authorEmail: 'bot@local' } }
+const goLocal = () => {
+  server.mode = 'local'
+  server.setup = { machine: server.setup.machine, mode: 'local' as const, problem: null, feishuProblem: null, accounts: localAccounts }
+  server.settings = { ...server.settings, sources: { local: { enabled: true,
+    config: { hub: '/srv/project.git', upstream: '', base: 'main', operator: 'operator' } } } }
+}
+
+it('renders the local Source card with its seven fields and the resolved facts', async () => {
+  goLocal()
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = all('.dt-card').find(item => item.textContent?.includes('本地'))!
+  expect(card).toBeDefined()
+  for (const label of ['本地 hub', '上游远端', '起点分支', '分支前缀', '操作者', '提交作者名', '提交作者邮箱', 'hub 路径', '起点分支与短 sha']) {
+    expect(card.textContent).toContain(label)
+  }
+  expect(field<HTMLInputElement>('本地 hub').value).toBe('/srv/project.git')
+  expect(card.textContent).toContain('/srv/project.git')
+  expect(card.textContent).toContain('main @ 0123456')
+  expect(card.textContent).toContain('operator')
+  // The upstream is unset: the fact says so rather than showing an empty row.
+  expect(card.textContent).toContain('未填')
+  // A setup-sensitive field warns that saving restarts the running Executor Sessions.
+  await type(field<HTMLInputElement>('本地 hub'), '/srv/other.git')
+  expect(card.textContent).toContain('保存会重启 dsh-superagent：2 个进行中的派工会中断')
+  await act(async () => { card.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
+  expect(server.settings.sources.local!.config).toMatchObject({ hub: '/srv/other.git' })
+})
+
+

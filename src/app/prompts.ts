@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { UserError, key } from '../core/index.ts'
 import { policyVersion, type Settings, type SettingsOrigin } from '../policy.ts'
 import { masterPrompt, workerPrompt, sharedPrompt, guides, mainAdmissionPolicy, handoffPolicy, teamDefaults, sourceSkills, cliNotes } from './context.ts'
+import { cliGithubNotes, localAdmissionPolicy, localGuides, localHandoffPolicy, localMasterPrompt, localTeamDefaults, localWorkerPrompt } from './context-local.ts'
+import type { DeploymentMode } from '../deployment.ts'
 import { environmentLines, type Variable } from './execution-environment.ts'
 import { promptsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -23,7 +25,7 @@ const SkillNameSchema = z.string().regex(SKILL_NAME).refine(name => !(Object.key
 /** The built-in parts a team may override, by key: both roles' parts, the Source skills, and the generated parts' templates. */
 const PART_KEYS = ['runtime/shared', 'runtime/orchestrator', 'runtime/worker', 'runtime/subscriptions', 'runtime/replies',
   'runtime/dispatch', 'runtime/work', 'runtime/admission', 'runtime/handoff/orchestrator', 'runtime/handoff/worker', 'runtime/environment',
-  'runtime/policy', 'runtime/policy/none', 'skill/feishu', 'skill/github'] as const
+  'runtime/policy', 'runtime/policy/none', 'skill/feishu', 'skill/github', 'skill/local'] as const
 export type PartKey = typeof PART_KEYS[number]
 /** A team's text for a built-in part, and `base`, the key of the built-in text it was edited from. */
 const OverrideSchema = z.object({ text: z.string(),
@@ -47,41 +49,53 @@ type Role = 'orchestrator' | 'worker'
 /** A built-in part a team may override: the roles that read it, its text, and the placeholders a template's override keeps. */
 interface BuiltInPart { roles: readonly Role[]; text: string; placeholders?: readonly string[] }
 const BOTH: readonly Role[] = ['orchestrator', 'worker'], MAIN: readonly Role[] = ['orchestrator'], WORKER: readonly Role[] = ['worker']
-let parts: Readonly<Record<PartKey, BuiltInPart>> | undefined
+/** Built-in parts by mode; both modes' texts are kept at once so a process that renders one after the other stays correct. */
+const partsByMode = new Map<DeploymentMode, Readonly<Record<PartKey, BuiltInPart>>>()
 /**
- * The built-in parts of both roles' prompts, the two Source skills, and the templates of the generated parts, whose data the
- * system fills in, by the key an override names them by. Built on first use, as the texts it reads are imported in a cycle.
+ * The built-in parts of both roles' prompts, the Source skills, and the templates of the generated parts, whose data the
+ * system fills in, by the key an override names them by. Built on first use, as the texts it reads are imported in a cycle;
+ * the same key names the GitHub text or the local text, per mode.
  */
-export const builtInParts = (): Readonly<Record<PartKey, BuiltInPart>> => parts ??= {
-  'runtime/shared': { roles: BOTH, text: sharedPrompt }, 'runtime/orchestrator': { roles: MAIN, text: masterPrompt },
-  'runtime/worker': { roles: WORKER, text: workerPrompt },
-  'runtime/subscriptions': { roles: BOTH, text: `## subscriptions\n${guides.subscriptions}` },
-  'runtime/replies': { roles: BOTH, text: `## replies\n${guides.replies}` },
-  'runtime/dispatch': { roles: MAIN, text: `## dispatch\n${guides.dispatch}` }, 'runtime/work': { roles: WORKER, text: `## work\n${guides.work}` },
-  'runtime/admission': { roles: MAIN, text: mainAdmissionPolicy },
-  'runtime/handoff/orchestrator': { roles: MAIN, text: handoffPolicy('orchestrator') },
-  'runtime/handoff/worker': { roles: WORKER, text: handoffPolicy('worker') },
-  'runtime/environment': { roles: BOTH, text: `${ENVIRONMENT_HEADING}\n{variables}`, placeholders: ['{variables}'] },
-  'runtime/policy': { roles: MAIN, text: `${POLICY_HEAD} The enabled rules, by name and id:\n{rules}`, placeholders: ['{version}', '{mode}', '{rules}'] },
-  'runtime/policy/none': { roles: MAIN, text: `${POLICY_HEAD} No rule is enabled: a proactive candidate can only be ignored.`,
-    placeholders: ['{version}', '{mode}'] },
-  'skill/feishu': { roles: BOTH, text: `${sourceSkills.feishu}\n\n## CLI usage\n${cliNotes}` },
-  'skill/github': { roles: BOTH, text: `${sourceSkills.github}\n\n## CLI usage\n${cliNotes}` },
+export function builtInParts(mode: DeploymentMode = 'github'): Readonly<Record<PartKey, BuiltInPart>> {
+  const cached = partsByMode.get(mode)
+  if (cached) return cached
+  const local = mode === 'local'
+  const built: Readonly<Record<PartKey, BuiltInPart>> = {
+    'runtime/shared': { roles: BOTH, text: sharedPrompt },
+    'runtime/orchestrator': { roles: MAIN, text: local ? localMasterPrompt : masterPrompt },
+    'runtime/worker': { roles: WORKER, text: local ? localWorkerPrompt : workerPrompt },
+    'runtime/subscriptions': { roles: BOTH, text: `## subscriptions\n${local ? localGuides.subscriptions : guides.subscriptions}` },
+    'runtime/replies': { roles: BOTH, text: `## replies\n${local ? localGuides.replies : guides.replies}` },
+    'runtime/dispatch': { roles: MAIN, text: `## dispatch\n${local ? localGuides.dispatch : guides.dispatch}` },
+    'runtime/work': { roles: WORKER, text: `## work\n${local ? localGuides.work : guides.work}` },
+    'runtime/admission': { roles: MAIN, text: local ? localAdmissionPolicy : mainAdmissionPolicy },
+    'runtime/handoff/orchestrator': { roles: MAIN, text: local ? localHandoffPolicy : handoffPolicy('orchestrator') },
+    'runtime/handoff/worker': { roles: WORKER, text: local ? localHandoffPolicy : handoffPolicy('worker') },
+    'runtime/environment': { roles: BOTH, text: `${ENVIRONMENT_HEADING}\n{variables}`, placeholders: ['{variables}'] },
+    'runtime/policy': { roles: MAIN, text: `${POLICY_HEAD} The enabled rules, by name and id:\n{rules}`, placeholders: ['{version}', '{mode}', '{rules}'] },
+    'runtime/policy/none': { roles: MAIN, text: `${POLICY_HEAD} No rule is enabled: a proactive candidate can only be ignored.`,
+      placeholders: ['{version}', '{mode}'] },
+    'skill/feishu': { roles: BOTH, text: `${sourceSkills.feishu}\n\n## CLI usage\n${cliNotes}` },
+    'skill/github': { roles: BOTH, text: `${sourceSkills.github}\n\n## CLI usage\n${cliNotes}\n${cliGithubNotes}` },
+    'skill/local': { roles: BOTH, text: sourceSkills.local },
+  }
+  partsByMode.set(mode, built)
+  return built
 }
 /** The key of a built-in text, which an override's `base` records. */
 export const builtInBase = (text: string): string => key('prompt-built-in', text)
 /** The built-in part a key names, if any; a name an object's prototype has names none. */
-export const builtInPart = (part: string): BuiltInPart | undefined =>
-  Object.hasOwn(builtInParts(), part) ? builtInParts()[part as PartKey] : undefined
+export const builtInPart = (part: string, mode: DeploymentMode = 'github'): BuiltInPart | undefined =>
+  Object.hasOwn(builtInParts(mode), part) ? builtInParts(mode)[part as PartKey] : undefined
 /** The text of a built-in part: the team's override, else the built-in one. */
-const builtIn = (config: PromptConfig, part: PartKey): string =>
-  (config.overrides && Object.hasOwn(config.overrides, part) ? config.overrides[part]!.text : undefined) ?? builtInParts()[part].text
+const builtIn = (config: PromptConfig, part: PartKey, mode: DeploymentMode = 'github'): string =>
+  (config.overrides && Object.hasOwn(config.overrides, part) ? config.overrides[part]!.text : undefined) ?? builtInParts(mode)[part].text
 /** Fill a template's placeholders in one pass, so text filled in is not read for placeholders again. */
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? values[name]! : match)
 /** The execution environment part: its template with the variables, or, while setup waits, that it waits. */
-export function environmentSection(config: PromptConfig, variables: Variable[] | undefined): string {
-  return variables ? fill(builtIn(config, 'runtime/environment'), { variables: environmentLines(variables) })
+export function environmentSection(config: PromptConfig, variables: Variable[] | undefined, mode: DeploymentMode = 'github'): string {
+  return variables ? fill(builtIn(config, 'runtime/environment', mode), { variables: environmentLines(variables) })
     : 'Execution environment: dsh-superagent is waiting for setup; the management panel names what is missing.'
 }
 /**
@@ -89,19 +103,20 @@ export function environmentSection(config: PromptConfig, variables: Variable[] |
  * rule, as the settings hold them, each on one line, so a line of an instruction reads as no rule or heading of its own; the
  * settings bound each instruction (`LIMITS.ruleInstruction`). `key` names the template it was filled from.
  */
-export function policySection(settings: Settings, config: PromptConfig = defaultPrompts()): { key: string; text: string } {
+export function policySection(settings: Settings, config: PromptConfig = defaultPrompts(), mode: DeploymentMode = 'github'): { key: string; text: string } {
   const line = (text: string) => text.replace(/\s*\n\s*/g, ' ')
   const rules = settings.policy.rules.filter(rule => rule.enabled).map(({ id, name, instruction }) => `- ${line(name)} (${id}): ${line(instruction)}`)
   const part = rules.length ? 'runtime/policy' : 'runtime/policy/none'
-  return { key: part, text: fill(builtIn(config, part), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') }) }
+  return { key: part, text: fill(builtIn(config, part, mode), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') }) }
 }
 /**
  * Assemble a role's system prompt sections in order from fixed templates, team sections, the generated execution environment
  * and, last, the main Session's generated Policy section, which nothing follows, and whose change leaves the rest unchanged.
  */
-export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }) {
+export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string },
+  mode: DeploymentMode = 'github') {
   // A built-in part names the key its text is overridden by, which for the handoff names the role.
-  const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey) })
+  const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey, mode) })
   const team = (name: TeamSection) => ({ name, kind: 'team' as const, heading: `## ${TEAM_HEADINGS[name]}`,
     text: config[name] ? `## ${TEAM_HEADINGS[name]}\n${config[name]}` : '' })
   return [
@@ -114,11 +129,12 @@ export function promptParts(config: PromptConfig, role: Role, environment?: stri
     ...role === 'orchestrator' && policy ? [{ name: 'runtime/policy', kind: 'generated' as const, ...policy }] : [],
   ].filter(part => part.text)
 }
-export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }): string {
-  return promptParts(config, role, environment, policy).map(part => part.text).join('\n\n')
+export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string },
+  mode: DeploymentMode = 'github'): string {
+  return promptParts(config, role, environment, policy, mode).map(part => part.text).join('\n\n')
 }
-export function composeSkill(config: PromptConfig, name: string): string {
-  return name === 'feishu' || name === 'github' ? builtIn(config, `skill/${name}`) : config.skills[name] ?? ''
+export function composeSkill(config: PromptConfig, name: string, mode: DeploymentMode = 'github'): string {
+  return name === 'feishu' || name === 'github' || name === 'local' ? builtIn(config, `skill/${name}` as PartKey, mode) : config.skills[name] ?? ''
 }
 
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */
@@ -135,20 +151,27 @@ export class PromptConflict extends Error {}
 export class Prompts {
   private readonly versions: Versions<PromptVersion>
   constructor(private readonly store: Store, private readonly maxChars: () => number, private readonly environment: () => Variable[] | undefined,
-    private readonly feishu: () => boolean) {
+    private readonly feishu: () => boolean, private readonly mode: () => DeploymentMode = () => 'github') {
     this.versions = new Versions(store, KV.prompts.revision, KV.prompts.version)
   }
+  /** The default configuration of this installation's mode: team sections by mode, and no team skills. */
+  defaults(): PromptConfig { return { ...(this.mode() === 'local' ? localTeamDefaults : teamDefaults), skills: {} } }
+  /** The built-in parts of this installation's mode, by key. */
+  parts(): Readonly<Record<PartKey, BuiltInPart>> { return builtInParts(this.mode()) }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {
-    return composePrompt(config, role, environmentSection(config, variables), role === 'orchestrator' ? policySection(this.store.settings(), config) : undefined)
+    return composePrompt(config, role, environmentSection(config, variables, this.mode()),
+      role === 'orchestrator' ? policySection(this.store.settings(), config, this.mode()) : undefined, this.mode())
   }
   /** Returns skills to register in every Session: built-in Source skills (`feishu` only when a Feishu bot is configured) followed by team skills. */
   skills(config: PromptConfig): [string, string][] {
-    return [...this.feishu() ? ['feishu'] : [], 'github', ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
+    const sources = this.mode() === 'local' ? ['local'] : ['github']
+    return [...this.feishu() ? ['feishu'] : [], ...sources, ...Object.keys(config.skills)]
+      .map(name => [name, composeSkill(config, name, this.mode())])
   }
   current(): PromptVersion {
     const revision = this.versions.revision()
-    return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: defaultPrompts() }
+    return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: this.defaults() }
   }
   /** Reads a revision by number; revision 0 resolves to built-in defaults before the first save persists it. */
   version(revision: number): PromptVersion {
@@ -165,7 +188,7 @@ export class Prompts {
     const { overrides, ...config } = PromptConfigSchema.parse(value)
     const saved = this.current().config.overrides ?? {}
     const kept = Object.entries(overrides ?? {}).flatMap(([name, override]) => {
-      const part = builtInPart(name)
+      const part = builtInPart(name, this.mode())
       if (!part && Object.hasOwn(saved, name)) return []
       if (!part) throw new UserError('unknownPromptPart', { part: name })
       if (!override.text.trim()) throw new UserError('promptPartEmpty', { part: name })
@@ -185,7 +208,7 @@ export class Prompts {
    */
   defaultChanged(config: PromptConfig): DefaultChange[] {
     return Object.entries(config.overrides ?? {}).flatMap(([part, { base }]): DefaultChange[] => {
-      const now = builtInPart(part)
+      const now = builtInPart(part, this.mode())
       if (!now) return [{ part, ...base === undefined ? {} : { base }, removed: true as const }]
       if (base === undefined || base === builtInBase(now.text)) return []
       const previous = this.store.get(KV.prompts.builtIn(base))
@@ -194,9 +217,11 @@ export class Prompts {
   }
   preview(value: unknown) {
     const config = this.validate(value)
-    const environment = environmentSection(config, this.environment()), policy = policySection(this.store.settings(), config)
-    return { orchestrator: composePrompt(config, 'orchestrator', environment, policy), worker: composePrompt(config, 'worker', environment),
-      parts: { orchestrator: promptParts(config, 'orchestrator', environment, policy), worker: promptParts(config, 'worker', environment) },
+    const environment = environmentSection(config, this.environment(), this.mode())
+    const policy = policySection(this.store.settings(), config, this.mode())
+    return { orchestrator: composePrompt(config, 'orchestrator', environment, policy, this.mode()), worker: composePrompt(config, 'worker', environment, undefined, this.mode()),
+      parts: { orchestrator: promptParts(config, 'orchestrator', environment, policy, this.mode()),
+        worker: promptParts(config, 'worker', environment, undefined, this.mode()) },
       skills: Object.fromEntries(this.skills(config)), scope: 'Team sections, skills, and overrides of built-in parts, which follow their built-in text until overridden. Workers additionally inherit the host prompt and repository AGENTS.md. Prompt text changes what the agents are told, not what dsh-superagent allows: tool permissions, the gate and account wrappers stay.' }
   }
   save(value: unknown, baseRevision: number, source: SettingsOrigin): PromptVersion {
@@ -208,7 +233,7 @@ export class Prompts {
       if (previous.revision === 0 && !this.versions.get(0)) this.versions.keep(previous)
       // The built-in text each override was edited from, kept to show what an upgrade changed in it.
       for (const [part, { base }] of Object.entries(config.overrides ?? {})) {
-        const text = builtInParts()[part as PartKey].text
+        const text = builtInParts(this.mode())[part as PartKey].text
         if (base === builtInBase(text) && this.store.get(KV.prompts.builtIn(base)) === undefined) this.store.set(KV.prompts.builtIn(base), text)
       }
       return this.versions.save(revision => ({ revision, previousRevision: previous.revision, savedAt: new Date().toISOString(), source, config }))

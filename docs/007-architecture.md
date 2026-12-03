@@ -399,6 +399,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/local.ts` | The local Source kind: the request-to-Trigger mapping, thread keys, Policy and listening scope, the six worker variables, the thread context reader, and the kind the Runtime registers in local mode only |
 | `src/sources/local-channel.ts` | The local Channel: a worker's reply is relayed to the main Session, and its link names the conversation without a deep link |
 | `src/app/local.ts` | `LocalRequests`: checks setup, builds and delivers the Trigger, answers duplicates and follow-ups, and by default accepts the request as a ticket |
+| `src/app/context-local.ts` | The local mode's built-in prompt text, loaded from the `prompts/*-local.md` files and the split-out remote-host CLI notes, leaving the GitHub defaults in `context.ts` untouched |
 | `src/infra/local-git.ts` | The local hub's git adapter: whether the hub is a bare repository and the commit its base branch names, a ticket branch's name, the two prepare scripts, the commands of a review, and the commands that bring upstream commits into the hub; all of them are produced, never run |
 
 `src/sources/github.ts` and `src/sources/feishu.ts` are also the entries of the two Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch` and `./feishu-watch`. The bundle's `cordis.patch.yml` inserts the three plugins, with Feishu disabled.
@@ -454,6 +455,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/local-request.spec.ts` | `LocalRequests.submit`: accepted, delivered, queued and duplicate outcomes, a retried request, the not-admissible refusal and an incomplete setup |
 | `tests/local-tools.spec.ts` | `orchestrator_request` registered in local mode only, the Eval read schema without file or directory locally, and worker tools without a GitHub context |
 | `tests/local-hub.spec.ts` | The local entry end to end on a real bare hub: request to ticket, duplicate retry and restart, delivery of a follow-up, the prepared directory, the completed ending and the failing gh shim |
+| `tests/local-prompts.spec.ts` | The local prompt set: cold-start local team text, local parts and skills with no remote words, one part set per mode, and byte-identical GitHub compose |
+| `tests/local-locales.spec.ts` | Copy for every Setup problem and place, the local deployment and problem copy in both languages, and the model-facing word ban in local prompts and skills |
 | `tests/panel-local.spec.tsx` | Local mode on the panel: a refused Source registration shown apart from a failed deployment check with its own fix copy, an empty local configuration still rendering, and the local deployment copy in both languages |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.

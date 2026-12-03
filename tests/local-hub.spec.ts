@@ -1,13 +1,16 @@
 /** Integration of the local entry: a real bare hub, the request tool, duplicates, follow-ups, a restart, and the worker's directory. */
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
 import type { Store } from '../src/app/store.ts'
 import { ticketStage } from '../src/core/index.ts'
+import { writeEnvironment, workerGitConfig } from '../src/infra/environment.ts'
+import { hubGit } from '../src/infra/local-git.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { testLocalDeployment } from './fixtures/deployment.ts'
 import { startRuntime } from './fixtures/host.ts'
 import { gitEnv } from './fixtures/git.ts'
 
@@ -157,6 +160,42 @@ describe('an inadmissible local request', () => {
       expect(host.runtime.store.tickets.list()).toHaveLength(1)
     } finally {
       if (host) await host.stop()
+      rmSync(directory, { recursive: true, force: true })
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the real clone template', () => {
+  it('prepares a ticket directory, checks out its branch, and lands the configured author commit in the hub', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'local-prepare-'))
+    const scratch = mkdtempSync(join(tmpdir(), 'local-prepare-src-'))
+    const { hub: bare } = await hub(scratch)
+    try {
+      const stateDir = join(directory, 'state')
+      mkdirSync(stateDir)
+      // The environment setup writes: the worker git configuration carries the commit identity.
+      const deployment = testLocalDeployment({ stateDir, local: { ...testLocalDeployment().local, hub: bare } })
+      await writeEnvironment(deployment, [])
+      const template = hubGit({ hub: bare, base: 'main', branchPrefix: 'ticket/' }, async () => '').prepareTemplate()
+      const parent = join(directory, 'work')
+      mkdirSync(parent)
+      const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: workerGitConfig(stateDir), GIT_CONFIG_NOSYSTEM: '1', GIT_ASKPASS: '', GIT_TERMINAL_PROMPT: '0',
+        DSH_SUPERAGENT_LOCAL_HUB: bare, DSH_SUPERAGENT_LOCAL_BASE: 'main', DSH_SUPERAGENT_LOCAL_BRANCH_PREFIX: 'ticket/',
+        DSH_SUPERAGENT_NAME: 'demo-ticket' }
+      await exec('sh', ['-c', template], { cwd: parent, env })
+      const ticket = join(parent, 'demo-ticket')
+      expect(existsSync(ticket)).toBe(true)
+      expect((await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ticket, env })).stdout.trim()).toBe('ticket/demo-ticket')
+      writeFileSync(join(ticket, 'CHANGE.md'), 'a local change\n')
+      await exec('git', ['add', '.'], { cwd: ticket, env })
+      await exec('git', ['commit', '-qm', 'Add a change'], { cwd: ticket, env })
+      await exec('git', ['push', '-q', 'origin', 'HEAD:refs/heads/ticket/demo-ticket'], { cwd: ticket, env })
+      const head = (await exec('git', ['rev-parse', 'HEAD'], { cwd: ticket, env })).stdout.trim()
+      expect((await exec('git', ['rev-parse', '--verify', 'refs/heads/ticket/demo-ticket'], { cwd: bare, env })).stdout.trim()).toBe(head)
+      expect((await exec('git', ['log', '-1', '--format=%an <%ae>', 'ticket/demo-ticket'], { cwd: bare, env })).stdout.trim())
+        .toBe(`${deployment.local.authorName} <${deployment.local.authorEmail}>`)
+    } finally {
       rmSync(directory, { recursive: true, force: true })
       rmSync(scratch, { recursive: true, force: true })
     }

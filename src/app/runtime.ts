@@ -213,8 +213,6 @@ export class Runtime extends Service implements SourceHost {
   get deployment(): Deployment { return this.setup.deployment }
   configured(): boolean { return this.setup.configured() }
   get setupProblem(): SetupProblem | undefined { return this.problem() }
-  /** Setup's own failure, kept apart from a refused Source registration for the panel. */
-  get deploymentProblem(): SetupProblem | undefined { return this.setup.problem }
   /** The problem the operator fixes first: a refused Source registration, then setup's own finding. */
   private problem(): SetupProblem | undefined { return this.registrationProblem ?? this.setup.problem }
   /** Why the Feishu bot is unavailable even though the Feishu Source configures a CLI. */

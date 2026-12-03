@@ -16,6 +16,7 @@ import { verifyEnvironment, workerBin, workerGitConfig, writeEnvironment } from 
 import { SettingsSchema, type Settings } from '../src/policy.ts'
 import type { Store } from '../src/app/store.ts'
 import { SetupError as SetupFailure } from '../src/setup.ts'
+import { problemOf } from '../src/app/views/sources.ts'
 import { testLocalDeployment, testMachine } from './fixtures/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 import { startRuntime } from './fixtures/host.ts'
@@ -251,5 +252,61 @@ describe('the registration-time guard for the GitHub Source', () => {
       expect(host.runtime.sources.kind('github')).toBeUndefined()
       expect(host.runtime.setupProblem).toBeUndefined()
     } finally { await host.stop() }
+  })
+})
+
+describe('the real host with an empty local configuration', () => {
+  it('serves state, sources and settings 200, with the local card and its empty config', async () => {
+    const host = await startRuntime(undefined, { mode: 'local', kinds: [] })
+    try {
+      expect(host.runtime.configured()).toBe(false)
+      const state = await host.api('GET', 'state')
+      expect(state.status).toBe(200)
+      expect(state.body.setup).toMatchObject({ mode: 'local', accounts: null,
+        problem: { place: 'local', code: 'localHubUnset' }, deploymentProblem: { place: 'local', code: 'localHubUnset' } })
+      const sources = await host.api('GET', 'sources')
+      expect(sources.status).toBe(200)
+      const local = (sources.body as unknown as { id: string; installed: boolean; enabled: boolean; problem?: { code: string } }[])
+        .find(source => source.id === 'local')
+      expect(local).toMatchObject({ installed: true, enabled: true, problem: { code: 'localHubUnset' } })
+      const settings = await host.api('GET', 'settings')
+      expect(settings.status).toBe(200)
+      const block = (settings.body.sources as { id: string; value: { config: { hub: string } }; restarts: string[] }[])
+        .find(source => source.id === 'local')
+      expect(block).toMatchObject({ value: { config: { hub: '' } } })
+      expect(block!.restarts).toEqual(SETUP_FIELDS.local)
+    } finally { await host.stop() }
+  })
+
+  it('keeps a deployment failure and a refused registration in different state fields and problem kinds', async () => {
+    const host = await startRuntime(undefined, { mode: 'local', kinds: ['github'] })
+    try {
+      const state = await host.api('GET', 'state')
+      expect(state.status).toBe(200)
+      // The merged problem keeps its old meaning; the deployment failure and the registration each get their own field.
+      expect(state.body.setup).toMatchObject({ mode: 'local', accounts: null,
+        problem: { place: 'local', code: 'githubSourceInLocalMode' },
+        deploymentProblem: { place: 'local', code: 'localHubUnset' },
+        sourceProblem: { place: 'local', code: 'githubSourceInLocalMode' } })
+      const overview = await host.api('GET', 'overview')
+      expect(overview.status).toBe(200)
+      const problems = overview.body.problems as { kind: string; code?: string }[]
+      expect(problems.find(problem => problem.kind === 'setup')).toMatchObject({ code: 'localHubUnset' })
+      expect(problems.find(problem => problem.kind === 'source-registration')).toMatchObject({ code: 'githubSourceInLocalMode' })
+      // Checking again cannot fix a refused registration, so it answers with the problem instead of claiming a restart.
+      const check = await host.api('POST', 'setup/check')
+      expect(check.status).toBe(200)
+      expect(check.body).toMatchObject({ restarting: false, problem: { code: 'githubSourceInLocalMode' } })
+    } finally { await host.stop() }
+  })
+})
+
+describe('the Source card problem', () => {
+  it('prefers a refused registration to the deployment failure when both leave the local place', () => {
+    const failed = new SetupFailure('localHubUnset').problem
+    const refused = new SetupFailure('githubSourceInLocalMode').problem
+    expect(problemOf('local', { problem: failed, sourceProblem: refused })).toMatchObject({ code: 'githubSourceInLocalMode' })
+    expect(problemOf('local', { problem: failed })).toMatchObject({ code: 'localHubUnset' })
+    expect(problemOf('github', { problem: refused })).toBeUndefined()
   })
 })

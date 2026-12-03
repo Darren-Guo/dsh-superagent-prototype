@@ -44,7 +44,9 @@ function SourceCard({ source }: { source: SourceView }) {
           label={t('sourceEnable', { name: localized(t, source.title) })} />}
       </div>
       {problem && <div className="dt-row-buttons">
-        <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p><CheckSetupButton />
+        <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>
+        {/* A refused registration is fixed in the profile and by restarting: no Check again here either. */}
+        {problem.code === 'githubSourceInLocalMode' ? <Hint>{t('problemSourceRegistrationFix')}</Hint> : <CheckSetupButton />}
       </div>}
       {!source.installed && <Hint>{t('sourceNotInstalledHint')}</Hint>}
       {source.installed && source.fields.filter(spec => !spec.advanced).map(field)}

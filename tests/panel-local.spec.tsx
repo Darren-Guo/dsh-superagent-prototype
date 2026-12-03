@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Local mode on the panel: the deployment rows, the local Source card, and the two kinds of setup problem.
+// Local mode on the panel: the two kinds of setup problem and the local copy; the card itself is asserted in panel-source.
 import { expect, it } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, at, click, text, all, field, tab, settle } from './fixtures/panel.tsx'
@@ -17,19 +17,27 @@ const goLocal = () => {
     config: { hub: '/srv/project.git', upstream: '', base: 'main', operator: 'operator' } } } }
 }
 
-it('distinguishes a refused Source registration from a failed deployment check', async () => {
+it('shows a refused Source registration apart from a failed deployment check', async () => {
   goLocal()
+  // Two different failures: setup itself cannot resolve the hub, and the GitHub plugin was left registered.
   const refused = problemOf('githubSourceInLocalMode')
-  server.setup = localSetup({ problem: refused, sourceProblem: refused })
+  const failed = problemOf('localHubUnset')
+  server.setup = localSetup({ problem: refused, deploymentProblem: failed, sourceProblem: refused })
   await mount()
-  // The overview row names the registration, not a generic setup failure.
+  // The overview shows both rows, each with its own copy: the deployment check failure and the registration.
+  expect(text()).toContain(zh.problemSetup)
+  expect(text()).toContain(zh['setup.localHubUnset'])
   expect(text()).toContain(zh.problemSourceRegistration)
   expect(text()).toContain(zh['setup.githubSourceInLocalMode'])
-  expect(text()).toContain(zh['problemSetupFix.local'])
+  const registration = all('.dt-cards > li').find(row => row.textContent?.includes(zh.problemSourceRegistration))!
+  expect(registration.textContent).toContain(zh.problemSourceRegistrationFix)
+  // The registration has its own fix text and no Check again button: it is fixed in the profile and by a restart.
+  expect(registration.textContent).not.toContain(zh['problemSetupFix.local'])
+  expect([...registration.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
+  // The Deployment page shows the deployment failure as its main problem, and the registration as a hint beside it.
   at({ page: 'settings', query: { group: 'deployment' } })
   await remount()
-  // The Deployment page keeps the same precedence and says what to do about the profile.
-  expect(text()).toContain(zh['setup.githubSourceInLocalMode'])
+  expect(text()).toContain(zh['setup.localHubUnset'])
   expect(text()).toContain(zh.deploymentSourceProblem)
 })
 
@@ -52,7 +60,8 @@ it('keeps the local card readable while its configuration is still empty', async
 
 it('has both languages for the local deployment copy', () => {
   for (const key of ['deploymentLocal', 'deploymentLocalHint', 'deploymentLocalHub', 'deploymentLocalUpstream', 'deploymentLocalBase',
-    'deploymentLocalOperator', 'deploymentLocalWhere', 'deploymentSourceProblem', 'problemSourceRegistration'] as const) {
+    'deploymentLocalOperator', 'deploymentLocalWhere', 'deploymentSourceProblem', 'problemSourceRegistration',
+    'problemSourceRegistrationFix'] as const) {
     expect(zh[key], key).toBeTruthy()
     expect(en[key], key).toBeTruthy()
     expect(zh[key]).not.toBe(en[key])

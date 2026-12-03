@@ -47,7 +47,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   const accounts = setup.accounts
   const local = localAccountsOf(accounts)
   const github = githubAccountsOf(accounts)
-  const problem = setupProblemOf(setup)
+  const problem = setup.deploymentProblem ?? setupProblemOf(setup)
   // Remote browsers (`memory` mode) are read-only; `unavailable` indicates `dsh-superagent` is still starting.
   const readOnlyHint = !form ? t('deploymentNoForms') : snapshot?.mode === 'memory' ? t('deploymentReadOnly')
     : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
@@ -63,7 +63,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
       <Hint>{t('deploymentIntro')}</Hint>
       {problem && <div className="dt-row-buttons">
         <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>
-        {setup.sourceProblem && <Hint>{t('deploymentSourceProblem')}</Hint>}
+        {setup.deploymentProblem && setup.sourceProblem && <Hint>{t('deploymentSourceProblem')}</Hint>}
         <CheckSetupButton />
       </div>}
       {showAccounts && <Section title={local ? t('deploymentLocal') : t('deploymentDerived')}

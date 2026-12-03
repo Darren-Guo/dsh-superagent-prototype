@@ -30,7 +30,7 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
       setupPage(problem.place), t(`problemSetupFix.${problem.place}`), <CheckSetupButton />)
     // A Source the mode refused is a profile problem, not a failed deployment check: it reads and links apart.
     case 'source-registration': return row(t('problemSourceRegistration'), <p className="dt-error"><SetupMessage problem={problem} /></p>,
-      setupPage(problem.place), t(`problemSetupFix.${problem.place}`), <CheckSetupButton />)
+      setupPage(problem.place), t('problemSourceRegistrationFix'))
     case 'no-source': return row(t('problemNoSource'), undefined, settingsRoute('source'), undefined, go(t('actionOpenSources'),
       settingsRoute('source')))
     case 'no-allowed': return row(t('problemNoAllowed'), undefined, settingsRoute('eval'), undefined, go(t('actionAddAllowed'),

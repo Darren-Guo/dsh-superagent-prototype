@@ -144,6 +144,7 @@ const TEXT = {
   'problemSetupFix.feishu': ['在设置 › 来源的飞书卡片修正后保存，会重新检查；在 dsh-superagent 之外修复的（例如配置机器人），点“重新检查”。', 'Fix it on the Feishu card of the Source settings and save to check again; after a fix outside dsh-superagent, such as configuring the bot, choose Check again.'],
   'problemSetupFix.deployment': ['在部署设置里修正后保存，会重新检查；在 dsh-superagent 之外修复的（例如升级 git），点“重新检查”。', 'Fix it in the Deployment settings and save to check again; after a fix outside dsh-superagent, such as upgrading git, choose Check again.'],
   'problemSetupFix.local': ['在设置 › 来源的本地卡片修正后保存，会重新检查；在 dsh-superagent 之外修复的（例如建裸仓、推 base 分支），点“重新检查”。', 'Fix it on the local card of the Source settings and save to check again; after a fix outside dsh-superagent, such as creating the bare hub or pushing the base branch, choose Check again.'],
+  problemSourceRegistrationFix: ['在 DSH profile 的配置里禁用 dsh-superagent-github 后重启 dsh-superagent；这一步不能用「重新检查」代替。', 'Disable dsh-superagent-github in the DSH profile configuration and restart dsh-superagent; Check again cannot do this step.'],
   problemSetupFeishu: ['飞书机器人检查未通过，飞书来源暂停', 'Feishu bot check failed; the Feishu Source is paused'],
   // Source
   labelsAdded: ['列表已更新，新增：{names}', 'List updated, added: {names}'],

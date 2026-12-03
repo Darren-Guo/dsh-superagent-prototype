@@ -109,6 +109,8 @@ function setupView(runtime: HttpHost) {
     machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
     // Only local mode adds `mode`; the GitHub shape stays as it was. `problem` stays the merged row for old consumers.
     ...(runtime.mode === 'local' ? { mode: 'local' as const } : {}),
+    // The two kinds of problem are separate state fields: the deployment check's own failure and a refused Source registration.
+    ...(runtime.deploymentProblem ? { deploymentProblem: runtime.deploymentProblem } : {}),
     ...(runtime.sourceProblem ? { sourceProblem: runtime.sourceProblem } : {}),
     accounts: local ? { mode: 'local' as const, local: { hub: local.hub, upstream: local.upstream, base: local.base,
       operator: local.operator, authorName: local.authorName, authorEmail: local.authorEmail } }
@@ -216,7 +218,12 @@ function routes(runtime: HttpHost): Routes {
     },
     'GET policy/history': () => policyHistory(store, runtime.sources, policyVersion(store.settings())),
     'POST policy-sync/:id': async ({ params }) => ({ policy: await runtime.settings.sync(params.id) }),
-    'POST setup/check': () => { runtime.checkSetup(); return { restarting: true } },
+    'POST setup/check': () => {
+      // A refused Source registration is fixed in the profile and by restarting, not by re-running setup; answer with it.
+      if (runtime.sourceProblem) return { restarting: false, problem: runtime.sourceProblem }
+      runtime.checkSetup()
+      return { restarting: true }
+    },
     'GET models': () => runtime.models(),
     'GET prompts': ({ query }) => { const { revision, offset } = PromptsQuery.parse(query); return promptsView(runtime, revision, offset) },
     'PUT prompts': async input => {

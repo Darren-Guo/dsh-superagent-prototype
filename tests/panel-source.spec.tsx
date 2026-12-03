@@ -317,4 +317,16 @@ it('renders the local Source card with its seven fields and the resolved facts',
   expect(server.settings.sources.local!.config).toMatchObject({ hub: '/srv/other.git' })
 })
 
-
+it('shows a refused registration on the local card before the deployment failure', async () => {
+  goLocal()
+  const failed = problemOf('localHubUnset')
+  server.setup = { ...server.setup, problem: failed, deploymentProblem: failed, sourceProblem: problemOf('githubSourceInLocalMode') }
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = all('.dt-card').find(item => item.textContent?.includes('本地'))!
+  // The Source card shows the registration problem, not the deployment failure, and its own fix text.
+  expect(card.textContent).toContain(zh['setup.githubSourceInLocalMode'])
+  expect(card.textContent).not.toContain(zh['setup.localHubUnset'])
+  expect(card.textContent).toContain(zh.problemSourceRegistrationFix)
+  expect([...card.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
+})

@@ -442,7 +442,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
-| `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
+| `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route; panel-source also renders the local Source card's seven fields and resolved facts in local mode |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
@@ -454,7 +454,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/local-request.spec.ts` | `LocalRequests.submit`: accepted, delivered, queued and duplicate outcomes, a retried request, the not-admissible refusal and an incomplete setup |
 | `tests/local-tools.spec.ts` | `orchestrator_request` registered in local mode only, the Eval read schema without file or directory locally, and worker tools without a GitHub context |
 | `tests/local-hub.spec.ts` | The local entry end to end on a real bare hub: request to ticket, duplicate retry and restart, delivery of a follow-up, the prepared directory, the completed ending and the failing gh shim |
-| `tests/panel-local.spec.tsx` | Local mode on the panel: the local Source card with its fields and facts, the refused-registration problem apart from a failed deployment check, and an empty local configuration still rendering |
+| `tests/panel-local.spec.tsx` | Local mode on the panel: a refused Source registration shown apart from a failed deployment check with its own fix copy, an empty local configuration still rendering, and the local deployment copy in both languages |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

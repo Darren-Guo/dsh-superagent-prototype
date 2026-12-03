@@ -133,7 +133,9 @@ function healthOf(name: string): Health {
   return server.setup.feishuProblem ? { state: 'paused', detail: server.setup.feishuProblem.detail } : { state: 'error',
     detail: 'socket closed' }
 }
-const problemOf_ = (id: string) => [server.setup.problem, server.setup.feishuProblem].find(item => item?.place === id) ?? undefined
+// Same priority as src/app/views/sources.ts: a refused registration first, then setup's own failure.
+const problemOf_ = (id: string) => [server.setup.sourceProblem, server.setup.problem, server.setup.feishuProblem]
+  .find(item => item?.place === id) ?? undefined
 function sourceSettings(): SourceView[] {
   return kinds().map(kind => {
     const config = kind.schema.parse(server.settings.sources[kind.kind]?.config ?? {})
@@ -186,8 +188,9 @@ const settingsView = (): ApiResponse<'GET settings'> => ({
       en: 'Repository' } }] }] },
 })
 const overviewView = (): ApiResponse<'GET overview'> => {
-  const { problem, feishuProblem, sourceProblem } = server.setup
-  const setup = problem ?? feishuProblem
+  const { problem, feishuProblem, sourceProblem, deploymentProblem } = server.setup
+  // The setup row is the deployment check's own failure, as the real route passes runtime.deploymentProblem.
+  const setup = deploymentProblem ?? problem ?? feishuProblem
   return {
     problems: [...setup ? [{ kind: 'setup' as const, ...setup }] : [],
       ...sourceProblem ? [{ kind: 'source-registration' as const, ...sourceProblem }] : [],

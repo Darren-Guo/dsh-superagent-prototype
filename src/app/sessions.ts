@@ -14,22 +14,26 @@ import type { Effects } from './effects.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
 import { initializeRoleModel } from './role-models.ts'
-import { bundledSkills } from './skill-files.ts'
+import type { BundledSkill } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
-/** The packaged skill behind a built-in Source skill name, if the name is one. */
-export const bundledSkillFor = (name: string): { name: string; description: string; content: string; path: string } | undefined =>
-  name === 'feishu' || name === 'github' || name === 'local' ? bundledSkills[name] : undefined
+/** The registration a Session scope gets for one skill: packaged metadata when the skill is built-in in this mode. */
+export const skillRegistration = (name: string, content: string, bundled: BundledSkill | undefined) => ({
+  name: `${SKILL_PREFIX}${name}`,
+  description: bundled?.description ?? (content.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.'),
+  content, source: 'runtime' as const,
+  ...(bundled ? { resourceBase: { kind: 'directory' as const, path: dirname(bundled.path) } } : {}),
+})
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
   readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
-  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
+  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills' | 'builtinSkill'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
@@ -321,11 +325,8 @@ export class Sessions {
     previous?.dispose()
     const disposers: (() => void)[] = []
     for (const [name, content] of this.host.prompts.skills(version.config)) {
-      const bundled = bundledSkillFor(name)
       const body = version.config.skills[name] ?? ''
-      const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
-      disposers.push(scope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',
-        ...(bundled ? { resourceBase: { kind: 'directory' as const, path: dirname(bundled.path) } } : {}) }))
+      disposers.push(scope.skills.register(skillRegistration(name, content, this.host.prompts.builtinSkill(name))))
     }
     binding.skills = { revision: version.revision, dispose: () => { disposers.forEach(dispose => dispose()) } }
   }

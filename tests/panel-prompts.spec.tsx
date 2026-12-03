@@ -13,7 +13,9 @@ it('lists the team sections, then the built-in parts, edits and saves them separ
   await mount()
   const names = all('.dt-prompt-nav .dt-nav-item > span').map(item => item.textContent)
   expect(names.slice(0, 3)).toEqual(['沟通方式', '工单范围', '交付要求'])
-  expect(names.slice(3)).toEqual(Object.keys(builtInParts()).map(key => zh[`promptPart.${key}` as keyof typeof zh]))
+  // The fake view, like the real one, hides the skill part this mode does not register.
+  expect(names.slice(3)).toEqual(Object.keys(builtInParts()).filter(key => key !== 'skill/local')
+    .map(key => zh[`promptPart.${key}` as keyof typeof zh]))
   await type(field<HTMLTextAreaElement>(zh.promptBody), 'Custom communication rule')
   expect(text()).toContain('1 处修改')
   await click(tab(zh.promptViewFull))
@@ -237,9 +239,20 @@ it('loads a version from the history without its overrides of parts this version
   expect(server.prompts.current.config.overrides).toEqual({ 'runtime/dispatch': dispatch })
 })
 
-it('warns about a stored team skill whose name is now a built-in one', async () => {
+it('warns about a stored team skill whose name is now a built-in one, in GitHub mode wording', async () => {
   server.prompts = { ...server.prompts, reservedSkills: ['local'] }
   at({ page: 'settings', query: { group: 'prompts' } })
   await mount()
-  expect(text()).toContain(zh.promptReservedSkills.replace('{names}', 'local'))
+  expect(text()).toContain(zh.promptReservedSkillsGithub.replace('{names}', 'local'))
+  expect(text()).not.toContain(zh.promptReservedSkillsLocal.replace('{names}', 'local'))
+})
+
+it('warns with the local-mode wording when the installation runs locally', async () => {
+  server.mode = 'local'
+  server.setup = { ...server.setup, mode: 'local' }
+  server.prompts = { ...server.prompts, reservedSkills: ['local'], localMode: true }
+  at({ page: 'settings', query: { group: 'prompts' } })
+  await mount()
+  expect(text()).toContain(zh.promptReservedSkillsLocal.replace('{names}', 'local'))
+  expect(text()).not.toContain(zh.promptReservedSkillsGithub.replace('{names}', 'local'))
 })

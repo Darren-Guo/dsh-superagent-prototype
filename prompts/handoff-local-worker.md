@@ -8,3 +8,5 @@ Repeating the same question reuses its request; a different question replaces it
 Clear a resolved question explicitly rather than treating later progress as its resolution.
 Keep full evidence in summary and let the orchestrator send the short question.
 Unspecified visual preferences are not permission to redesign; report such scope failures internally, without unsolicited clarification.
+Model retry diagnostics remain in the model_retry of ticket cards; do not change models or retry policy to conceal a failure.
+An empty final preserves a successful report; do not repeat the report in final just to keep its summary.

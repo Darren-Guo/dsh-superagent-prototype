@@ -8,3 +8,5 @@ A blocked or failed report without a structured question is not an attention req
 Routine progress, model retries and budget errors alone do not authorize a message to the person.
 Keep full evidence in the worker's internal report and send only the short question.
 Unspecified visual preferences are not permission to redesign; leave such scope questions to the ticket's own handoff.
+Model retry diagnostics remain in the model_retry of ticket cards; do not change models or retry policy to conceal a failure.
+A worker's empty final preserves its successful report; do not ask it to repeat the report just to keep a summary.

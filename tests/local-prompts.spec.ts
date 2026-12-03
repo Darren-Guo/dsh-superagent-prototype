@@ -1,5 +1,6 @@
 /** Tests the local prompt set: cold-start defaults, per-mode parts and skills, and byte-identical GitHub output. */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -8,7 +9,7 @@ import { Prompts, builtInParts, composePrompt, defaultPrompts, environmentSectio
 import { bundledSkills, promptFile } from '../src/app/skill-files.ts'
 import { sourceSkills } from '../src/app/context.ts'
 import { localTeamDefaults } from '../src/app/context-local.ts'
-import { bundledSkillFor } from '../src/app/sessions.ts'
+import { skillRegistration } from '../src/app/sessions.ts'
 import type { Variable } from '../src/app/execution-environment.ts'
 
 // The words local mode must not teach: a remote account, review requests, its CLI, or landing upstream.
@@ -89,6 +90,12 @@ it('gives each role its own handoff text without the other role\'s tools', () =>
     expect(orchestrator).not.toContain('orchestrator_report')
     expect(worker).not.toContain('orchestrator_reply')
     expect(promptFile('handoff-local-orchestrator')).not.toBe(promptFile('handoff-local-worker'))
+    // The shared rules both roles need survive the split, worded for the role that reads them.
+    for (const text of [promptFile('handoff-local-orchestrator'), promptFile('handoff-local-worker')]) {
+      expect(text).toContain('Model retry diagnostics remain in the model_retry of ticket cards')
+    }
+    expect(promptFile('handoff-local-orchestrator')).toContain("A worker's empty final preserves its successful report")
+    expect(promptFile('handoff-local-worker')).toContain('An empty final preserves a successful report')
   })
 })
 
@@ -96,8 +103,13 @@ it('keeps an older team skill named local in GitHub mode and reports it as reser
   withStore(store => {
     const config = { ...defaultPrompts(), skills: { local: 'Our own local notes.' } }
     const onGithub = github(store)
-    expect(new Map(onGithub.skills(config)).get('local')).toBe('Our own local notes.')
+    const teamContent = new Map(onGithub.skills(config)).get('local')!
+    expect(teamContent).toBe('Our own local notes.')
     expect(onGithub.reservedSkillNames(config)).toEqual(['local'])
+    // GitHub mode keeps the whole team skill as before: team text, team-derived description, no packaged resourceBase.
+    const teamRegistration = skillRegistration('local', teamContent, onGithub.builtinSkill('local'))
+    expect(teamRegistration.description).toBe('Our own local notes.')
+    expect(teamRegistration).not.toHaveProperty('resourceBase')
     const onLocal = local(store)
     expect(new Map(onLocal.skills(config)).get('local')).toBe(sourceSkills.local)
     expect(onLocal.reservedSkillNames(config)).toEqual(['local'])
@@ -113,12 +125,29 @@ it('shows only the skill parts the current mode registers', () => {
   })
 })
 
-it('looks up the local skill metadata used at registration, with the same shape as GitHub\'s', () => {
-  const localMeta = bundledSkillFor('local')
-  expect(localMeta).toMatchObject({ name: 'local', description: expect.stringContaining('local'),
-    path: expect.stringContaining('/skills/dsh-superagent-local/SKILL.md') })
-  expect(bundledSkillFor('missing')).toBeUndefined()
-  expect(Object.keys(localMeta!).sort()).toEqual(Object.keys(bundledSkillFor('github')!).sort())
+it('registers the local skill with the packaged description and its directory as resourceBase', () => {
+  // What Sessions.bindSkills hands to the scope: metadata from the packaged skill, not from the text.
+  const registration = skillRegistration('local', sourceSkills.local, bundledSkills.local)
+  expect(registration).toMatchObject({ name: 'dsh-superagent-local', description: bundledSkills.local.description,
+    content: sourceSkills.local, source: 'runtime', resourceBase: { kind: 'directory' } })
+  expect(registration.resourceBase!.path).toBe(dirname(bundledSkills.local.path))
+  expect(registration.resourceBase!.path).toContain('/skills/dsh-superagent-local')
+  // A team skill that is not built-in keeps its own text and gets no resourceBase.
+  const team = skillRegistration('local', 'Our own local notes.', undefined)
+  expect(team).not.toHaveProperty('resourceBase')
+  expect(team.description).toBe('Our own local notes.')
+})
+
+it('offers the packaged metadata only for skills that are built-in in the current mode', () => {
+  withStore(store => {
+    const onLocal = local(store)
+    expect(onLocal.builtinSkill('local')).toBe(bundledSkills.local)
+    expect(onLocal.builtinSkill('github')).toBeUndefined()
+    const onGithub = github(store)
+    expect(onGithub.builtinSkill('github')).toBe(bundledSkills.github)
+    expect(onGithub.builtinSkill('local')).toBeUndefined()
+    expect(onGithub.builtinSkill('feishu')).toBe(bundledSkills.feishu)
+  })
 })
 
 it('keeps one built-in part set per mode, so rendering both modes in one process stays correct', () => {

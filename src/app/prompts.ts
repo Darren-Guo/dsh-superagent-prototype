@@ -4,6 +4,7 @@ import { UserError, key } from '../core/index.ts'
 import { policyVersion, type Settings, type SettingsOrigin } from '../policy.ts'
 import { masterPrompt, workerPrompt, sharedPrompt, guides, mainAdmissionPolicy, handoffPolicy, teamDefaults, sourceSkills, cliNotes } from './context.ts'
 import { cliGithubNotes, localAdmissionPolicy, localGuides, localHandoffPolicy, localMasterPrompt, localTeamDefaults, localWorkerPrompt } from './context-local.ts'
+import { bundledSkills, type BundledSkill } from './skill-files.ts'
 import type { DeploymentMode } from '../deployment.ts'
 import { environmentLines, type Variable } from './execution-environment.ts'
 import { promptsNotice } from './notices.ts'
@@ -163,9 +164,18 @@ export class Prompts {
     const inactive = this.mode() === 'local' ? 'skill/github' : 'skill/local'
     return Object.fromEntries(Object.entries(builtInParts(this.mode())).filter(([key]) => key !== inactive)) as Record<PartKey, BuiltInPart>
   }
-  /** Team skills whose names collide with a built-in skill; they cannot be registered under that name and should be renamed. */
+  /** Team skills whose names collide with a built-in skill; the panel asks for a rename with the mode's wording. */
   reservedSkillNames(config: PromptConfig): string[] {
     return Object.keys(config.skills).filter(name => Object.hasOwn(sourceSkills, name))
+  }
+  /**
+   * The packaged skill registered under a name, when that name is built-in in this mode: `local` only in local mode,
+   * `github` only in GitHub mode, and `feishu` whenever it is configured. A team skill that happens to share a name
+   * with another mode's built-in keeps its team text, description and no resourceBase, as before it was reserved.
+   */
+  builtinSkill(name: string): BundledSkill | undefined {
+    const active = name === 'feishu' || (name === 'local' && this.mode() === 'local') || (name === 'github' && this.mode() === 'github')
+    return active ? bundledSkills[name as keyof typeof bundledSkills] : undefined
   }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {

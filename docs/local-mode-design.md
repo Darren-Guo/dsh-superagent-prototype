@@ -636,7 +636,7 @@ GitHub 模式的错误码与顺序一字不改：`resolveDeployment` 的 GitHub 
 | 位置 | 用途 | 本地模式处理 |
 | --- | --- | --- |
 | `src/app/http.ts` 的 `setupView` 里的 accounts | 面板部署页展示 | 本地模式返回 `{ mode: 'local', local: { hub, upstream, base, operator, authorName, authorEmail } }`；GitHub 模式的 `accounts` 与基线完全一致，不带 `mode` 字段。`mode` 只在本地模式出现，客户端按 `mode`/`local` 是否存在收窄（代价见 §7.7） |
-| `src/app/http.ts` 的 `setupView` 的 `problem`、`deploymentProblem` 与 `sourceProblem` | 面板部署页与 overview 的 Setup 问题 | `problem` 仍是合并行；`deploymentProblem` 只装 setup 自身的失败（部署检查），`sourceProblem` 只装注册期拒绝；overview 把它们分成 `setup` 与 `source-registration` 两种问题类型，后者用 `problemSourceRegistration` 词条并链到同一个 setup 页；`views/sources.ts` 的 Source 卡片优先显示注册期问题 |
+| `src/app/http.ts` 的 `setupView` 的 `problem`、`deploymentProblem` 与 `sourceProblem` | 面板部署页与 overview 的 Setup 问题 | `setupView` 带三个字段：`problem` 是合并行（旧消费方继续读它），`deploymentProblem` 只装 setup 自身的失败，`sourceProblem` 只装注册期拒绝。三个字段挂在 `HttpHost` 上（由 runtime 的 httpHost 接线），`Runtime` 不暴露同名 getter，状态视图与 overview 都读 `HttpHost` 的 getter。部署页以 `deploymentProblem` 为主问题显示部署检查失败，注册期提示只在两类并存时出现；overview 仍分成 `setup` 与 `source-registration` 两种问题类型，后者用 `problemSourceRegistration` 与 `problemSourceRegistrationFix` 词条、不给「重新检查」按钮；`views/sources.ts` 的 Source 卡片优先显示注册期问题 |
 | `src/app/views/settings.ts:36` `kind.facts(setup.deployment)` | Source 卡片事实 | GitHub kind 的 facts 按 mode 返回空对象（C18） |
 | `src/app/runtime.ts:151` `pullEndNotices` | 工单因 PR 结束时的对外消息 | 只在 GitHub 模式调用 |
 | `src/app/runtime.ts:185` `links()` | 给 Channel 拼链接 | 本地模式只带 feishu 部分 |
@@ -662,11 +662,15 @@ GitHub 模式的错误码与顺序一字不改：`resolveDeployment` 的 GitHub 
 
 Source 卡片不用改：`SourceCard`（`src/client/source.tsx:14`）按 `SourceKind.fields` 渲染，本地 kind 的 7 个可编辑字段与 4 个 `fact` 字段（键名见 §5.2）都自动出现，`facts` 自动显示。
 
-部署页要改：`src/client/deployment.tsx:65` 那块 KeyValues 按 mode 显示不同行（本地显示 hub、upstream、base、operator 四行，替代 GitHub 的 repository/agent/feishu；作者信息留在 Source 卡上）。新增词条进 `src/client/locales.ts`，必须同时加 `setup.local*`、`problemSetupFix.local`、`deploymentLocal*` 三组的中英文。`problemSetupFix.local` 是面板 Setup 行的修复提示（`src/client/overview.tsx:30`），漏了会显示原始 key（C27、P2-1）。
+部署页要改：`src/client/deployment.tsx:65` 那块 KeyValues 按 mode 显示不同行（本地显示 hub、upstream、base、operator 四行，替代 GitHub 的 repository/agent/feishu；作者信息留在 Source 卡上）。部署页以 `deploymentProblem` 为主问题显示部署检查失败；注册期拒绝只在 `deploymentProblem` 与 `sourceProblem` 同时存在时以提示出现，单独出现时不占部署页的主问题位（由 Source 卡与 overview 显示）。
 
-`GET state` 的形状：`mode: 'local'` 只在本地模式出现；本地 `accounts` 为 `{ mode: 'local', local: { hub, upstream, base, operator, authorName, authorEmail } }`；GitHub 模式下 `accounts` 保持基线的 `{ repository, agent, feishu }`，**不带 `mode` 字段**，GitHub 形状零变化。代价：消费者不能用统一的 `accounts.mode` 判断模式，客户端要在 `api.ts` 里加 account 联合与守卫（`localAccountsOf` / `githubAccountsOf` 这类），按 `mode` 或 `local` 是否存在收窄；换来 GitHub 面板的既有断言一行不改。
+词条要加五组：`setup.local*`、`problemSetupFix.local`、`problemSourceRegistrationFix`、`deploymentLocal*`、`deploymentSourceProblem`。其中 `problemSourceRegistrationFix` 是注册期拒绝专用的修复文案（在 profile 里禁用 `dsh-superagent-github` 然后重启），**不借用** `problemSetupFix.local`；`src/client/source.tsx` 在 `problem.code === 'githubSourceInLocalMode'` 时显示这条提示而不是「重新检查」按钮，overview 的 `source-registration` 行同样不给按钮。漏 key 会显示原始 key（C27、P2-1）。
+
+`GET state` 的形状：`mode: 'local'` 只在本地模式出现；本地 `accounts` 为 `{ mode: 'local', local: { hub, upstream, base, operator, authorName, authorEmail } }`；GitHub 模式下 `accounts` 保持基线的 `{ repository, agent, feishu }`，**不带 `mode` 字段**，GitHub 形状零变化。另有可选的 `deploymentProblem`（setup 自身失败）与 `sourceProblem`（注册期拒绝）；`problem` 是两者的合并行，旧消费方继续读它。代价：消费者不能用统一的 `accounts.mode` 判断模式，客户端要在 `api.ts` 里加 account 联合与守卫（`localAccountsOf` / `githubAccountsOf` 这类），按 `mode` 或 `local` 是否存在收窄；换来 GitHub 面板的既有断言一行不改。
 
 `GET state` 的返回类型在 `src/app/http.ts` 的 `StateView`（`ReturnType<typeof stateView>`），`src/client/api.ts` 只是类型别名，跟着改。客户端 `text.ts` 的 `setupProblemOf` 先取注册期问题、再退回部署问题，与 §7.6 的问题顺序一致。
+
+`POST setup/check` 的响应类型是 `{ restarting: boolean; problem?: SetupProblem }`（`src/app/api.ts`）。注册期问题下返回 `200 { restarting: false, problem }`：告诉调用方这次没有重启、问题在注册期，不返回 400 `setupComplete`，也不假装需要重启；其他情况保持原来的 `{ restarting: true }`。面板据此在注册期问题下不显示「重新检查」按钮。
 
 词条的落点是 `src/client/locales.ts` 的 `TEXT` 表：它是单一表、每个键的值是 `[zh, en]` 二元组，类型由 `as const satisfies Record<string, readonly [string, string]>` 约束（C29）。所以「中英必须成对」在类型层就成立，实现时只加一行；现有测试 `tests/locales.spec.ts:9` 至 `:13` 只能抓「缺 en」这一侧，不要把它当成双语一致性的保证。
 
@@ -976,10 +980,12 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 
 | 测试 | 断言 | 删掉实现会怎样 |
 | --- | --- | --- |
-| `tests/panel-source.spec.tsx`（改既有文件） | 本地 kind 的 7 个可编辑字段与 4 个 `fact` 字段（`localHub`、`localBase`、`localOperator`、`localUpstream`）都渲染；facts 值与配置一致，未填 upstream 显示「未填」 | 删掉 `fields` 或漏一个 fact 后卡片信息缺，用例红 |
+| `tests/panel-source.spec.tsx`（改既有文件） | 本地 kind 的 7 个可编辑字段与 4 个 `fact` 字段（`localHub`、`localBase`、`localOperator`、`localUpstream`）都渲染；facts 值与配置一致，未填 upstream 显示「未填」；注册期问题在 Source 卡优先于部署失败显示（`views/sources.ts` 的优先级），并显示 `problemSourceRegistrationFix` 提示、不给「重新检查」按钮 | 删掉 `fields`、漏一个 fact、或把优先级改回部署优先时红 |
 | `tests/panel-deployment.spec.tsx`（改既有文件） | 本地模式显示 hub、upstream、base、operator 四行；GitHub 模式仍显示 repository、agent、feishu，形状与基线一致 | 去掉 mode 分支后本地显示成 GitHub 三行 |
-| `tests/panel-local.spec.tsx`（新） | 注册期拒绝与部署检查失败在 overview 上分成 `source-registration` 与 `setup` 两种问题、各有词条；空配置下本地卡片仍可读（`config.hub` 空串、`GET state`/`GET sources` 200）；中英两份 deployment 与 Setup 词条齐全 | 不区分问题类型、或漏 `problemSourceRegistration`/`problemSetupFix.local` 时红 |
+| `tests/panel-local.spec.tsx`（新） | 两类问题用两个不同的失败对象：部署失败 `localHubUnset`、注册期 `githubSourceInLocalMode`，断言 overview 两行、两套文案（`problemSourceRegistrationFix` 与 `problemSetupFix.local`）、注册期无「重新检查」按钮；空配置走真实 `settingsView` 而不是 fake API：`GET state` 200（有 `mode`、`accounts` 为 null、`deploymentProblem` 是 `localHubUnset`）、`GET sources` 200（本地卡 installed 且 enabled）、`GET settings` 200（hub 空、7 个 restart 键）；中英两份 deployment 与 Setup 词条齐全 | 两个失败填同一对象、改坏拆分、或空配置绕过 `settingsView` 时红 |
 | 空 settings 冒烟 | `GET state`、`GET sources` 返回 200，本地卡片存在且 `enabled` 为真、`config.hub` 为空串 | C21 未处理时 500 |
+
+另外两条 P2b 的测试要求，写在表外：`tests/local-tools.spec.ts` 从真实的 `orchestrator_read` schema 读资源列表并执行一次 `github/…` 读，验证 `readTool` 把 mode 传给资源读取，硬编码 `'github'` 会红；`docs/007-architecture.md` 的 Tests 表按实际分工记，`panel-source` 记本地卡片字段与 facts，`panel-local` 记两类问题、空配置与词条（实现方已改 007，设计这边只记分工）。
 
 ### 11.4 真假判据与负向对照
 
@@ -1041,7 +1047,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
   - `src/sources/local.ts`、`local-channel.ts`、`src/app/local.ts`、`orchestrator_request`、`Runtime` 注册与 `toolHost.local`、`toolHost.github` 可选。
   - 完整 P0-3 中性化：`src/app/tools/executor.ts` 的可选 `github` 上下文与 `readPull` 分支（中性文本回退已在 P1）；`src/app/assessment.ts` 的 `EvalReadSchema` 按 mode 出变体，`src/app/tools/main.ts` 用 `.omit()` 收窄（R2 P2-7 的归属）。
   - 面板与资源：`stateView` 的 mode 与本地事实、部署页本地四行与 `deploymentLocal*` 词条（setup 词条已在 P1）；`examples/profile.cordis.patch.yml` 本地示例。
-  - P2b 才做、P2a 未做：`src/app/resources.ts` 的本地资源过滤（本地模式不注册 `github/…`），以及 `stateView.sourceProblem` 的面板消费方。
+  - P2b 已收：`src/app/resources.ts` 的本地资源过滤（本地模式不注册 `github/…`），以及 `stateView` 的 `deploymentProblem`/`sourceProblem` 面板消费方、`problemSourceRegistrationFix` 文案与 `POST setup/check` 的注册期响应。
   - 测试替身与用例：`tests/panel-source.spec.tsx`、`tests/panel-deployment.spec.tsx`、`tests/panel-local.spec.tsx`、`tests/local-source.spec.ts`、`tests/local-request.spec.ts`、`tests/local-tools.spec.ts`、`tests/local-hub.spec.ts`（`tests/fixtures/host.ts` 的 `mode`/`kinds`/`answers` 已在 P1 扩展）。
   - 007 表补本阶段新增的 src 与 spec。
 - 不做：提示词本地化、hub 的真实 prepare（集成里仍用 `mkdir` 占位，真实分支在 P3）。
@@ -1099,7 +1105,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `src/app/tools/executor.ts` | 3 | `pr_number` 描述与 `readPull` 分支按 mode 中性化，`github` 上下文改可选，都在既有工具定义里 | 取上游工具定义，把描述与 `readPull` 调用包成条件 |
 | `src/app/prompts.ts` | 3 | mode 贯穿 `builtInParts`/`builtIn`/`promptParts`/`composePrompt`；`skills()`、`composeSkill()`、构造函数；`current()` 改走 `defaults()`；新增 `defaults()`/`parts()`。`PART_KEYS` 只加 `skill/local` | 先取上游版本，再逐处加回 mode 参数与分支；GitHub 默认路径逐字保留 |
 | `src/app/context.ts` | 2 | 只在 `sourceSkills` 对象加一个 `local` 键，类型放宽；四个角色常量保持不动 | 并集；`local` 键追加在对象末尾 |
-| `src/app/http.ts` | 2 | `StateView` 加 mode、本地事实字段与可选 `sourceProblem`；提示词页的 `defaults` 改读宿主方法 | 并集；字段与调用加在末尾 |
+| `src/app/http.ts` | 2 | `StateView` 加本地模式的 `mode`、本地事实、可选 `deploymentProblem`（setup 自身失败）与可选 `sourceProblem`（注册期拒绝）；`problem` 保持合并行；提示词页的 `defaults` 改读宿主方法 | 并集；字段与调用加在末尾 |
 | `src/app/resources.ts` | 3 | `prompts` 的 Pick 加两个方法、`github/…` 资源按 mode 不注册（Resources 数组与路由表两处） | 取上游数组，把 github 项包成条件；Pick 加字段名 |
 | `src/app/assessment.ts` | 2 | `EvalReadSchema` 按 mode 出变体（R2 P2-7：admission 文本在 `prompts.ts`/`context-local.ts`，不在这里） | 并集；schema 加一个变体，读仓库分支保留 |
 | `src/sources/github.ts` | 3 | `environment`/`facts` 按 mode 收窄，另外十处读取改走 `githubDeployment()`（R2 P0-1） | 取上游函数体，在入口加一次收窄，GitHub 路径保留原文 |
@@ -1523,7 +1529,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/app/context.ts` | 改 | `sourceSkills` 加 `local` 键，类型放宽（一行） |
 | `src/app/skill-files.ts` | 改 | `bundledSkills` 加 `local: load('local')`（R2 P2-6） |
 | `src/app/sessions.ts` | 改 | `:320` 的 bundled 判定包含 `'local'`（R2 P2-6） |
-| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `setup.sourceProblem`（只装注册期拒绝，既有消费方仍读合并后的 `problem`，消费方在 P2b 改）；提交 5：提示词页读宿主方法 |
+| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `deploymentProblem`（setup 自身失败）与 `sourceProblem`（注册期拒绝），`problem` 保持合并行；提交 5：提示词页读宿主方法 |
 | `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册（P2b；P2a 未做） |
 | `src/executor/dsh.ts` | 改 | `RESUMED`、`RETRIED` 去掉 PR 依赖 |
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |

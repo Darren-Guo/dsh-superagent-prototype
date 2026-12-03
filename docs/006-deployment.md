@@ -7,8 +7,9 @@ Use this guide to install, configure and operate dsh-superagent. It covers accou
 - **A dedicated DeepSeek Harness profile**, called `superagent` in this guide. Create it from the Web profile template. It loads the bundle and serves its panel on `127.0.0.1`. Keep it separate from the profile you work in: the plugin changes process-wide `PATH` and git settings, and its process needs independent restarts and upgrades.
 - **An agent GitHub account.** The agent comments, pushes branches and opens pull requests as this account, through a GitHub CLI signed in only as that account.
 - **Optional:** a Feishu bot for chat requests.
+- **Or a local hub instead of the GitHub account**, with `mode: local`: requests come from the main Session, workers deliver branches to a bare hub, and the operator reviews and pushes upstream by hand. See [Local mode](#local-mode) below.
 
-Plugin configuration holds the state directory and machine limits. Use the panel for everything else: Sources for the repository and accounts, Policy for allowed lists, and Execution for worker directories and commands.
+Plugin configuration holds the state directory, machine limits and the mode. Use the panel for everything else: Sources for the repository and accounts, Policy for allowed lists, and Execution for worker directories and commands.
 
 ### Permissions and isolation
 
@@ -86,6 +87,116 @@ The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harnes
 
 Run the profile-creation command only for a new installation. If the profile already exists, that command replaces it and deletes its `cordis.patch.yml`, including machine configuration. Do not use it for upgrades.
 
+## Local mode
+
+`mode: local` runs dsh-superagent without a GitHub account. The operator asks in the main Session, the worker commits to a branch in a local bare hub, and a person reviews that branch and pushes it upstream by hand. Only the mode and the GitHub plugin switch live in `cordis.patch.yml`; everything else is panel configuration.
+
+### What runs locally
+
+- The same dedicated profile, state directory, presets and web panel. No agent GitHub account, no `gh`, and no GitHub credentials.
+- One `local` Source instead of the GitHub Source. Feishu stays optional and works as in GitHub mode.
+- A bare hub the operator creates and owns. It holds the base branch that Tickets start from and the `ticket/<name>` branches they deliver.
+- Setup checks for the hub, the base branch, the operator and the author. No repository, account, CLI or credential checks run.
+- A worker git configuration with one commit identity, the configured author. Nothing pushes to the recorded upstream.
+
+The local Source card has seven editable fields: `hub` (absolute path of the bare hub), `upstream` (recorded for the operator; the plugin never pushes it), `base` (branch new Ticket branches start from, `main` by default), `branchPrefix` (`ticket/` by default), `operator` (written to the Trigger actor; empty takes the OS user name), `authorName` and `authorEmail` (the commit identity). It also shows facts: the hub path and the base commit's short sha.
+
+### Install a local deployment
+
+1. Create the hub and its base branch outside dsh-superagent:
+
+   ```sh
+   git init --bare <workspace>/project.git
+   git -C <workspace>/upstream push <workspace>/project.git HEAD:refs/heads/main
+   # or import the upstream's branches:
+   # git -C <workspace>/project.git fetch <upstream-url> '+refs/heads/*:refs/heads/*'
+   ```
+
+   The plugin does not initialize the hub or write the operator's directory tree.
+
+2. Install the profile as under [Install](#install), then replace its `dsh-superagent` entry and disable the GitHub Source plugin in `cordis.patch.yml`:
+
+   ```yaml
+   - id: dsh-superagent
+     config:
+       stateDir: <absolute path, for example /home/me/.dsh/state/superagent>
+       mode: local
+   - id: dsh-superagent-github
+     disabled: true
+   ```
+
+   [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) carries the same block, commented.
+
+3. Start the service. Before the hub is set, `GET state` reports `mode: local`, `accounts: null` and `problem.code: localHubUnset`; the panel stays readable and the local card shows its empty form.
+4. In **Sources → 本地**, fill the seven fields and save. Saving runs the local checks and restarts dsh-superagent. A wrong value appears on this card with the local `place`, never on the Deployment page as a generic setup failure.
+5. In **Policy → 本地**, add the operator and any local users who may ask for work to the allowed list. Until the list has someone, `orchestrator_request` refuses with a message naming the local user and the list to add them to.
+6. In the main Session, ask for work. The model calls `orchestrator_request`; the Ticket, its thread, its acknowledgement and its branch follow the same flow as in GitHub mode from there.
+
+A Feishu bot can be enabled alongside local mode for chat requests. Its messages reach Tickets as in GitHub mode; the local Source does not create inferred candidates.
+
+### Mode switch
+
+Switching is a configuration edit and a restart; there is no panel switch.
+
+- **GitHub → local:** add `mode: local`, set `dsh-superagent-github` to `disabled: true`, restart. The local Source appears. The GitHub Source's stored settings remain in the database but its plugin no longer registers.
+- **local → GitHub:** remove `mode: local` (or set `github`) and re-enable `dsh-superagent-github`, restart. The stored local Source block stays and is listed as a `missing` card; it cannot be removed from the settings panel, so ignore it. Prompt revisions saved in local mode keep their text; check the three team sections after switching (see [004 Prompts](004-prompts.md#deployment-modes)).
+- **A GitHub Source left enabled in local mode** is refused at registration instead of failing setup: `GET state` keeps `problem` and `sourceProblem` as `githubSourceInLocalMode`, `GET overview` shows a `source-registration` row, and the Deployment page shows no registration problem by itself. Disable the plugin in the profile and restart; the **Check again** button is not offered for this problem because checking again cannot fix it, and `POST setup/check` answers `{ "restarting": false, "problem": … }`.
+
+### Prepare templates
+
+`executor.prepare` is an `sh -c` script run once per Ticket, in the execution root (the parent of the Ticket directory), with a ten-minute timeout. It receives the ticket variables from [003 Execution](003-execution.md#execution-variables) and the six `DSH_SUPERAGENT_LOCAL_*` variables: hub, upstream, base, branch prefix and the author name and email. The starting point of both templates is the hub's base branch, never the upstream.
+
+Template A, a full clone per Ticket (the default):
+
+```sh
+git clone --branch "$DSH_SUPERAGENT_LOCAL_BASE" "$DSH_SUPERAGENT_LOCAL_HUB" "$DSH_SUPERAGENT_NAME" &&
+git -C "$DSH_SUPERAGENT_NAME" switch -c "${DSH_SUPERAGENT_LOCAL_BRANCH_PREFIX}$DSH_SUPERAGENT_NAME"
+```
+
+It copies the whole repository per Ticket. It is simple and fine for small repositories; with large histories or binary assets it is slower and uses more disk.
+
+Template B, a shared object store with a worktree (for large repositories; you write it into the setting yourself):
+
+```sh
+cache=/absolute/path/to/cache.git
+[ -d "$cache" ] || git clone --bare "$DSH_SUPERAGENT_LOCAL_HUB" "$cache"
+git -C "$cache" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C "$cache" fetch origin
+git --git-dir="$cache" worktree add -b "${DSH_SUPERAGENT_LOCAL_BRANCH_PREFIX}$DSH_SUPERAGENT_NAME"   "$PWD/$DSH_SUPERAGENT_NAME" "origin/$DSH_SUPERAGENT_LOCAL_BASE"
+```
+
+The explicit fetch refspec matters: a plain bare clone writes only `FETCH_HEAD`, so `origin/$BASE` would not resolve, and a mirror clone sets `remote.origin.mirror`, which rejects the worker's explicit push refspec. The worktree shares the object store, so one Ticket's aggressive `git gc` affects others, and deleting a Ticket directory leaves a stale worktree record that needs `git worktree prune` in the cache.
+
+Both templates start from the hub. When the upstream advances, the operator updates the hub's base branch; otherwise new Tickets start behind. The plugin neither fetches nor pushes the upstream.
+
+### From review to manual push
+
+The worker reports the branch, its commit and the author. Review it in the hub before anything reaches the upstream:
+
+```sh
+HUB=<workspace>/project.git
+BRANCH=ticket/<name>
+BASE=main
+
+git -C "$HUB" log --oneline "$BASE..$BRANCH"
+git -C "$HUB" diff --stat "$BASE...$BRANCH"
+git clone "$HUB" /tmp/review && git -C /tmp/review switch "$BRANCH"
+(cd /tmp/review && <run the project's tests>)
+git -C "$HUB" push <upstream-url> "refs/heads/$BRANCH:refs/heads/$BRANCH"
+```
+
+| Check | Command | If it fails |
+| --- | --- | --- |
+| The branch starts from the hub's base | `git -C "$HUB" merge-base --is-ancestor "$BASE" "$BRANCH"` | Ask the worker to rebase onto the hub's base |
+| Only this Ticket's commits are on it | `git -C "$HUB" log --format='%h %s' "$BASE..$BRANCH"` | Stop and have the worker rewrite the branch |
+| The author is the configured identity | `git -C "$HUB" log --format='%an <%ae>' "$BASE..$BRANCH"` | Compare with the local card; if different, check `<stateDir>/worker-gitconfig` |
+| No credentials or large files | `git -C "$HUB" diff "$BASE...$BRANCH"` then grep for `PRIVATE KEY`, `ghp_`, `xoxb-`; inspect `--stat` for large files | Stop, remove them, push again |
+| The tests really ran | The clean clone above | Do not push until they pass |
+| The hub has no remote | `git -C "$HUB" remote -v` prints nothing | Remove the remote; the plugin must not gain a push target |
+
+If the upstream is GitHub, open the pull request from the pushed branch with your own account; dsh-superagent does not take part in that review, its checks or its merge.
+
+
 ## Machine configuration
 
 Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) to `~/.dsh/profiles/superagent/cordis.patch.yml`, replacing that file, and replace every `<placeholder>`. For Feishu, also enable the `dsh-superagent-feishu` entry there. The `webserver` entry sets the panel's port.
@@ -144,7 +255,7 @@ Check dsh-superagent: run `scripts/dsh-superagent --profile superagent status` i
 
 Setup must succeed before polling or work starts. Overview lists missing requirements and links to their settings. A settings change runs setup again. If you fix something outside the application, such as CLI authentication, choose **Check again**.
 
-1. **Sources.** Set the GitHub repository (`owner/name`) and agent CLI, for example `/home/me/.local/bin/gh-agent`. Requests normally arrive through the agent account's notifications. A new Issue or comment mentioning the account arrives on the next poll; adding a mention by editing an existing Issue body does not. Post a new comment instead. For Feishu, set the bot CLI, chats, each chat's receive-all or mentions-only mode, and whether to receive direct messages.
+1. **Sources.** Set the GitHub repository (`owner/name`) and agent CLI, for example `/home/me/.local/bin/gh-agent`. Requests normally arrive through the agent account's notifications. A new Issue or comment mentioning the account arrives on the next poll; adding a mention by editing an existing Issue body does not. Post a new comment instead. For Feishu, set the bot CLI, chats, each chat's receive-all or mentions-only mode, and whether to receive direct messages. In local mode the same page shows the local card instead: hub, upstream, base, branch prefix, operator and author, as in [Install a local deployment](#install-a-local-deployment).
 2. **Policy.** The two example rules can be edited or removed. Under **On each Source**, add the GitHub accounts and Feishu users who may ask for work; until a list has someone, no request can become a Ticket. With Feishu, a chat can be chosen to sync the list from, at startup and on **Sync now**.
 3. **Execution.** The directory root and a prepare command. To give each Ticket a checkout of the repository:
 
@@ -153,8 +264,8 @@ Setup must succeed before polling or work starts. Overview lists missing require
    git -C /home/me/src/widgets worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"
    ```
 
-   List personal CLIs, such as one signed in to your own account, as blocked commands.
-4. **Prompts.** Set the team sections: the GitHub disclosure line, review bots, the commit author and the auto-merge condition.
+   List personal CLIs, such as one signed in to your own account, as blocked commands. In local mode the prepare command creates the Ticket directory from the hub; [Prepare templates](#prepare-templates) gives the two templates.
+4. **Prompts.** Set the team sections: in GitHub mode the GitHub disclosure line, review bots, the commit author and the auto-merge condition; in local mode the local conversation, scope and branch-delivery text. See [004 Prompts](004-prompts.md).
 
 ### Management API
 
@@ -168,14 +279,14 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 
 | Request | Answer |
 | --- | --- |
-| `GET state` | What every page reads: `setup`, with `problem` and `feishuProblem`, each `null` or a setup problem with `place`, `code`, `values` and `detail`, and `accounts` once setup resolved them; `health`, an entry per part, below, with `state` (`starting`, `ready`, `paused` or `error`), `detail` and `at`; `load`, the Executor Sessions `running`, the Tickets `queued` and `maxWorkers`; `paused`; and `masterId` |
+| `GET state` | What every page reads: `setup`, with `problem` (the merged problem old consumers read), optional `deploymentProblem` (setup's own failure) and optional `sourceProblem` (a refused Source registration), each `null` or a setup problem with `place`, `code`, `values` and `detail`, and `accounts` once setup resolved them. `mode: 'local'` appears only in local mode, where `accounts` is `{ mode: 'local', local: { hub, upstream, base, operator, authorName, authorEmail } }`; GitHub mode keeps its original `accounts` shape. Also `health`, an entry per part, below, with `state` (`starting`, `ready`, `paused` or `error`), `detail` and `at`; `load`, the Executor Sessions `running`, the Tickets `queued` and `maxWorkers`; `paused`; and `masterId` |
 | `GET settings` | `blocks`: `policy`, `eval` and `executor`, each with its `value` and its `revision`; `sources`: the Source instances, each with `id`, `kind`, `installed`, its block's `value`, `{"enabled": …, "config": {…}}`, and `revision`, its kind's form, and its setup `problem` when it has one; `policyVersion`; and `environment`, the execution environment's `root` and `variables` |
 | `GET sources` | Each Source's status: `state` (`missing`, `off`, `error`, `setup`, `starting`, `paused` or `ready`), the `health` of its parts, its setup `problem`, the last day's `stats`, the Triggers it `filtered` in that day, and the messages it `dropped` in that day, newest drop first, each with its `channel`, `preview`, `ticket` (`id` and `title`) when it was for one, its `thread` when the store has it, and `dropped.at` and `dropped.reason`, `channelGone` or `channelIgnored` |
 | `PUT settings/<block>` with `{"value": …, "revision": n}` | Saves one block: `saved`, the block's new `revision`, `policy_changed` and `restarting`. `value` is the whole block, as `GET settings` holds it; a missing key takes its default |
 | `POST executor/pause` with `{"paused": true}` or `false` | Pauses or resumes processing: `paused` |
-| `POST setup/check` | Runs setup again by restarting dsh-superagent: `restarting: true`. Refused when setup has nothing to fix |
+| `POST setup/check` | Runs setup again by restarting dsh-superagent: `{ "restarting": true }`. Refused when setup has nothing to fix. With a refused Source registration it answers `200 { "restarting": false, "problem": … }` instead of a 400, so a caller learns that checking again cannot fix it |
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |
-| `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
+| `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults` for the current mode, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, `skillPrefix`, which Sessions load a skill's name under, `localMode`, and `reservedSkills`, team skill names that collide with a built-in one (the response's `parts` already hides the skill part the current mode does not register). Or saves it: the new `revision` |
 | `POST tickets/<id>/retry`, `POST tickets/<id>/stop` | Retries or stops a Ticket, as the panel does |
 
 Health entries are grouped by responsibility:
@@ -211,6 +322,16 @@ api=http://127.0.0.1:3082/orchestrator/api
 rev=$(curl -s -H 'x-orchestrator-request: 1' $api/settings | jq '.sources[] | select(.id == "github") | .revision')
 curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json' $api/settings/source:github \
   -d "{\"value\": {\"enabled\": true, \"config\": {\"repository\": \"acme/widgets\", \"cli\": \"$HOME/.local/bin/gh-agent\"}}, \"revision\": $rev}"
+
+In local mode the Source block is `local`:
+
+```sh
+curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json' $api/settings/source:local \
+  -d "{\"value\": {\"enabled\": true, \"config\": {\"hub\": \"/home/me/work/project.git\", \"upstream\": \"\", \"base\": \"main\",
+    \"branchPrefix\": \"ticket/\", \"operator\": \"me\", \"authorName\": \"Local Bot\", \"authorEmail\": \"bot@local\"}}, \"revision\": $rev}"
+```
+
+The allowed list is part of that Source's Policy block, as for every Source.
 ```
 
 ## Setup checks
@@ -218,6 +339,8 @@ curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json
 Setup uses the DeepSeek Harness subprocess service, as worker shells do. It removes environment variables whose names contain KEY, PASSWORD, SECRET or TOKEN.
 
 Setup verifies the GitHub repository and the agent's push access, writes the worker environment, and checks that git uses only the agent credentials for github.com. A Feishu setup failure disables only the Feishu Source.
+
+In local mode setup instead verifies that the hub path is absolute, readable and a bare repository, that its base branch exists, that the operator is usable and that the author is a name and email git accepts. It writes the same kind of worker environment: command shims (`gh` fails with the local-mode explanation; blocked commands fail), and a `worker-gitconfig` with `user.useConfigOnly=true` and the configured author. A mismatch in that file stops setup; a wrong hub, base or author appears as a Setup problem on the local card.
 
 The process environment that setup writes:
 
@@ -230,6 +353,8 @@ A file in `worker-bin` or `worker-gitconfig` that dsh-superagent did not write s
 
 From an allowed GitHub account, open an Issue or post a comment containing `@<agent login> <request>`. Within a polling interval (one minute by default), Overview should show a Ticket. The agent acknowledges the request, works in its own Session and directory, and delivers in the original conversation. For Feishu, mention the bot in a configured chat.
 
+In local mode, ask for the work in the main Session instead. The agent calls `orchestrator_request`, Overview shows the Ticket, and the worker delivers a `ticket/<name>` branch to the hub; the acknowledgement and result appear in the same conversation. Review the branch and push it upstream as described in [From review to manual push](#from-review-to-manual-push).
+
 ## Upgrade
 
 1. Wait until no Executor is in the middle of a turn.
@@ -240,6 +365,8 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 A restart ends running Assignments and starts replacements with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
 
 A database migrated by a newer version cannot be opened by an older one. Rollback therefore requires the pre-upgrade backup. After upgrading DeepSeek Harness itself, restart the running instance so the panel loads matching artifacts.
+
+In local mode, also check two things after an upgrade. If the prompts page warns that a team skill named `local` collides with the built-in local skill, rename it: GitHub mode keeps the team text but refuses to save the reserved name, local mode registers the built-in skill and ignores the team one. And after a mode switch, compare the three team sections with the new mode's defaults; saved prompt revisions keep the text from when they were saved, so use **Restore defaults** where the old GitHub text is no longer right.
 
 ### Agent presets
 
@@ -272,3 +399,13 @@ Setup problems appear on the overview with a link to the fix, in the panel's lan
 | The log says the plugin is incompatible with the running dsh | Install a DeepSeek Harness version within the `engines.dsh` range |
 | The panel shows "Failed to load plugins" after a DeepSeek Harness upgrade | Restart the running instance |
 | Nothing happens after a mention | Check that the author is on the Source's allowed list, the Source is on, and processing is not paused. On GitHub, a mention added by editing an Issue's body is not received; mention the agent in a comment |
+| `The local Source names no hub.` | Fill `hub` on the 本地 card with the absolute path of the bare hub |
+| `The local hub … is not an absolute path.` / `… is not a readable directory.` / `… is not a bare repository; create it with git init --bare.` | Fix the path or create the hub; checks run again when the card is saved |
+| `The local hub has no branch main; push the upstream base branch into the hub.` | Push the base branch into the hub, or set `base` to a branch the hub has |
+| `The local operator is not set and the OS user name is empty.` | Set `operator` on the 本地 card |
+| `The author name or email … cannot be written to the git configuration.` | Use a plain name and email without newlines or git configuration syntax |
+| `The agent git configuration is not in local mode: …` | Remove or move `<stateDir>/worker-gitconfig`; setup rewrites it, and refuses a file it did not write |
+| `The GitHub Source is installed and enabled in local mode; disable dsh-superagent-github in the profile configuration.` | Disable that plugin row in `cordis.patch.yml` and restart. This is a `source-registration` problem, not a deployment failure: no **Check again** button is shown, and `POST setup/check` returns `{ "restarting": false, "problem": … }` |
+| The prompts page warns that a team skill named `local` collides with a built-in skill | Rename the team skill. GitHub mode keeps the team text but refuses to save the reserved name; local mode registers the built-in skill and ignores the same-named team one |
+| After switching to local mode the agents still read GitHub instructions | Saved prompt revisions keep their text. Compare the three team sections with the local defaults on the prompts page and use **Restore defaults** where needed |
+| A local Ticket has no branch in the hub after a retry | The prepare command failed and its output is in the Ticket; fix the template or the hub, then retry. A branch is pushed by the worker, not by prepare |

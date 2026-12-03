@@ -15,6 +15,9 @@ A team can edit three team sections, add skills, and override every built-in sys
 
 The built-in text covers the roles, tool usage, host mechanics, authorization rules, and the GitHub and Feishu skills. It refers to the team sections by their headings instead of repeating them.
 
+In local mode the same three sections are editable and have their own defaults: communication speaks of a local conversation and a branch, scope of a local change, and delivery of a hub branch, its author and the absence of a pull request. The GitHub-only instructions (pull request evidence, auto-merge, review bots) are replaced rather than appended, so the agents do not read two contradictory policies. See [Deployment modes](#deployment-modes) below.
+
+
 ### Built-in parts and templates
 
 Overrides use these keys:
@@ -24,8 +27,11 @@ Overrides use these keys:
 | Shared instructions and roles | `runtime/shared`, `runtime/orchestrator`, `runtime/worker` |
 | Working instructions | `runtime/subscriptions`, `runtime/replies`, `runtime/dispatch`, `runtime/work`, `runtime/admission` |
 | Handoff instructions | `runtime/handoff/orchestrator`, `runtime/handoff/worker` |
-| Source skills | `skill/feishu`, `skill/github` |
+| Source skills | `skill/feishu`, `skill/github`, `skill/local` |
 | Generated sections | `runtime/environment`, `runtime/policy`, `runtime/policy/none` |
+
+`skill/local` exists only in local mode; `skill/github` only in GitHub mode. The prompts page and the `prompts/defaults` resource show the parts of the current mode, so an override of the other mode's skill stays in the saved configuration but is not offered for editing until the mode changes back.
+
 
 The generated sections are editable templates. They must retain these placeholders:
 
@@ -87,6 +93,25 @@ These apply [000 Philosophy](000-philosophy.md) to the agents:
 - **Examples only show format.** An example sentence is not a fact the agent may claim.
 - **Handle reviews by outcome.** A fixed and verified comment is resolved silently; a declined one gets one sentence of reason. An automated reviewer's thread is resolved once it has an answer, and each automated reviewer gets at most three rounds per pull request.
 - **Yield to duplicate work.** When a person's branch or pull request already contains the Ticket's change, the Executor closes its own pull request with one sentence pointing to theirs.
+
+## Deployment modes
+
+The plugin configuration's `mode` (in `cordis.patch.yml`, not a panel setting) chooses the default text; it does not rewrite what a team already saved.
+
+- `github` is the default and keeps the compose byte for byte as before this mode existed; a checked-in baseline snapshot locks it.
+- `local` replaces the role prompts, the working guides, admission, both handoff parts and the three team defaults with local text. It registers `skill/local` instead of `skill/github`, and it hides the other mode's skill part from the prompts page and from `prompts/defaults`.
+- The generated environment and Policy parts, the team's overrides and the skill-name rules are the same in both modes.
+
+To switch, set `mode` in the profile's `cordis.patch.yml` and restart dsh-superagent. The prompt page, the panel's parts table and the registered skills follow the new mode. A GitHub Source plugin left enabled in local mode is refused at registration; the deployment guide (006) says how to fix that.
+
+**Saved text does not follow the switch.** A prompt version stores text, not the name of the default it came from. An installation that saved a version in GitHub mode and then switches to local mode keeps the GitHub team sections in that revision. After switching, open the prompts page, compare the three sections with the new defaults and use **Restore defaults** where the old text is no longer right. The plugin does not rewrite saved text, because that would overwrite edits a person made.
+
+**`local` is a reserved built-in skill name.** Both modes show a warning on the prompts page when the team's skill table holds a skill with that name, with wording for the mode:
+
+- GitHub mode: the team skill is kept in full, as before the mode existed. Its text is the team's, its description is derived from that text, and it gets no packaged resource directory. Saving the configuration is refused while the reserved name remains, so rename the skill to edit prompts further.
+- Local mode: the built-in local skill wins and the same-named team skill is not registered. Rename the team skill to keep it.
+
+On upgrade, open the prompts page; if the warning names `local`, add the team text under a new skill name and remove the old entry. No prompt content is changed by the upgrade itself.
 
 ## Versions
 

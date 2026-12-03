@@ -72,12 +72,29 @@ The prepare command and Executor instructions receive the same execution variabl
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
 | `DSH_SUPERAGENT_GITHUB_NUMBER`, `DSH_SUPERAGENT_GITHUB_PR_HEAD` | GitHub | The Issue or pull request that started the Ticket, and its head ref when it is a pull request |
 | `DSH_SUPERAGENT_FEISHU_BOT`, `DSH_SUPERAGENT_FEISHU_CHAT` | Feishu | The bot, and the chat that started the Ticket |
+| `DSH_SUPERAGENT_LOCAL_HUB`, `DSH_SUPERAGENT_LOCAL_BASE` | Local | The hub's absolute path and the branch a Ticket branch starts from |
+| `DSH_SUPERAGENT_LOCAL_UPSTREAM`, `DSH_SUPERAGENT_LOCAL_BRANCH_PREFIX` | Local | The upstream URL (recorded, never pushed by the plugin) and the branch prefix |
+| `DSH_SUPERAGENT_LOCAL_AUTHOR_NAME`, `DSH_SUPERAGENT_LOCAL_AUTHOR_EMAIL` | Local | The commit author written into the worker's git configuration |
 
 Ticket-specific values come from its directory and originating Trigger. Other values come from the current deployment settings. Only the panel can change execution environment settings; text sent to the main Session cannot change the configured shell command.
 
 Workers reach GitHub through the agent account's `gh` and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
 
 These wrappers and directories establish defaults, not a security boundary. A worker can still execute a program by absolute path.
+
+## Local mode: delivery without pull requests
+
+With `mode: local` the deployment has a local bare hub instead of a repository account. Execution is otherwise unchanged; the starting point, the author identity and the delivery target differ.
+
+The prepare command runs once in the execution root, before the first Assignment, and creates the Ticket directory from the hub's base branch. the deployment guide (006) gives the two shipped templates (a full clone and a shared-object worktree); both start from `origin/<base>` in the hub, not from an upstream remote. A failed command fails the Ticket and records its output, the same as in GitHub mode.
+
+The worker checks out `<branchPrefix><short name>`, `ticket/<name>` by default, in its own clone or worktree, and commits there. The worker's `worker-gitconfig` sets `user.useConfigOnly=true`, so git reads no global or system identity: every commit is by `authorName <authorEmail>` from the Local Source card. A different author means the configuration or that file is wrong, not a choice the worker made.
+
+The worker pushes only to `origin`, the hub path. The configured `upstream` is recorded for the operator and never pushed by the plugin; nothing in the code or prompts pushes it. There is no pull request and no review thread: a `ready` Report with the branch on the hub ends the Ticket as completed.
+
+The operator reviews that branch and pushes it upstream by hand. The deployment guide (006) lists the six checks to run before the push. Until the operator pushes, the branch is the deliverable; the Ticket does not follow a review or CI, and a later person's message resumes it on the same branch under the same Mandate.
+
+The hub is not cleaned when a Ticket ends. Deleting a merged branch and removing `<stateDir>/work/<name>` are operator actions, because the branch is the only delivery record.
 
 ## Merging
 

@@ -15,6 +15,8 @@ The Source records whether a message addresses the agent: `mention` for a mentio
 - Other human messages use the admission table for their receiving scope.
 - A bot on the Source's bot list can produce an inferred candidate, never an explicit request. Other bots are not admitted.
 
+Local mode uses the request path instead of message intake. The main Session calls `orchestrator_request` for the operator; the request is gated by the Local Source's allowed list and a direct, addressed strength, and it is delivered as a Ticket without an Eval. The rest of this document still applies: the Mandate, stop and resume, and the Policy version under which the Ticket was accepted.
+
 ### Subscriptions: continuing existing work
 
 Every message on a subscribed Thread reaches its subscribed Tickets as context, including messages from bots and CI. This delivery bypasses the gate and grants no new authority. Each Ticket remains limited by its Mandate.
@@ -47,7 +49,7 @@ Human messages that reach no Ticket, including Threads whose Tickets were stoppe
 
 | Strength | Cases |
 | --- | --- |
-| explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request |
+| explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request; a local operator on the Local Source's allowed list using the request tool |
 | inferred | A person not on the list follows up on a Thread with a Ticket, unless their cell of the admission table is explicit; a cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
 | not admitted | Any other bot's message, everything the admission table ignores, and every inferred case while the accept mode is `off` |
 
@@ -59,6 +61,7 @@ Each Source's Policy has an admission table. Its rows are receiving scopes:
 
 - **Feishu:** each configured chat, other chats the bot receives mentions from, and direct messages. Other chats are received only when **其他群** is set to **仅 @** on the Feishu card.
 - **GitHub:** new Issues, new pull requests, comments and the default branch's CI.
+- **Local:** the main Session's request tool. It has no admission table and produces no inferred candidates: a request is explicit only when the operator id is on the Local Source's allowed list. An empty list admits nobody, and the tool answers with a refusal that names the local user to add. The accept mode and rules therefore never create local work.
 
 A row has up to three cells. Each cell decides whether a message becomes an explicit request, an inferred candidate or nothing:
 

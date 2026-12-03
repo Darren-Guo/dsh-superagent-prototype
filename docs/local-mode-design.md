@@ -124,7 +124,7 @@ C25 决定本地工单的终止态：无 follows 的 ready 报告结束为 `comp
 
 ### 3.3 模块划分
 
-新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（24 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
+新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
 
 ```
 入口             src/app/tools/main.ts        新增 orchestrator_request；eval 读取按 mode 收窄
@@ -136,7 +136,6 @@ Source           src/sources/local.ts          kind、Trigger 构造、scope、p
                  src/index.ts                  读 config.mode 传给 Runtime（Machine 不加字段）
                  src/setup.ts                  本地模式错误码与 place
                  src/app/setup.ts              按 mode 分派 resolve 与 checkAccounts
-                 src/app/store-read.ts         threadStart：本地线程的 root
                  src/sources/registry.ts       构造参数加可选 guard；register 前置守卫
                  src/infra/environment.ts      按 mode 写/校验 worker git 环境
                  src/sources/github.ts         environment/facts 按 mode 收窄；十处读取走 githubDeployment()
@@ -376,7 +375,7 @@ Gate 的走向（`src/policy.ts:191`）：`allowed` 命中且 `addressed: 'direc
 
 ### 5.9 threadContext
 
-实现它，数据来自 `store.read`：`root` 用新增的 `threadStart`（最早一条 Trigger，P2a 补的只读查询），`thread` 用 `threadTriggers` 按游标返回该线程的 Trigger 列表（每条把 `text` 当消息正文，id 用 trigger id），`parent` 返回空。
+实现它，数据来自 `store.read`：`root` 用基线已有的 `firstTrigger`（`src/app/store-read.ts:50`，返回线程最早一条 Trigger），`thread` 用 `threadTriggers` 按游标返回该线程的 Trigger 列表（每条把 `text` 当消息正文，id 用 trigger id），`parent` 返回空。
 
 代价：`TriggerContext.read` 的入参只有 `commands`（`src/sources/kind.ts:69`），拿不到 store，所以本地 kind 是 `createLocalKind(host)` 时把 `readThread` 注入进去。和第 5.5 节同一个原因：本地 kind 需要宿主注入能力。
 
@@ -429,12 +428,14 @@ tool({
 interface LocalRequestResult {
   trigger_id: string
   thread: string                                   // 'local:<slug>'，追问时原样带回
-  state: 'accepted' | 'delivered' | 'queued' | 'duplicate'
+  state: 'accepted' | 'delivered' | 'queued' | 'duplicate' | 'refused'
   decision?: 'accept'
   ticket?: TicketCard                              // 接了单就有
   reason: string                                   // 人话
 }
 ```
+
+`'refused'` 的含义：请求已经记录（Trigger 已入库），但没接单，因为操作者不在本地 Source 的允许名单里。这时去面板把 `operator` 加进允许名单，再用 `orchestrator_route` accept 这条已记录的 Trigger；不要重发同一个 `orchestrator_request` 调用，它只会返回同一条重复记录。
 
 ### 6.2 行为
 
@@ -442,11 +443,13 @@ interface LocalRequestResult {
 
 1. **前置检查**。`host.local` 在 GitHub 模式下不存在，工具根本不会被注册（§6.6）。本地模式下若 `setup.configured()` 为 false，直接抛普通 `Error`，消息说明本地部署尚未配置完成，不排队。原因见 C4：Setup 没通过时 `passes` 与 `effects` 都不跑，排进去也不会被执行。用普通 `Error` 而不是新增 `UserError` 码，是为了守住 `src/core/*` 零改动（§18）。
 2. **构造 Trigger**。按 §5.3 的映射，`operator` 从配置或 OS 用户名取，`thread` 缺省时按内容摘要生成 slug，`worktree_name` 缺省时用 `ticket-<8 位摘要>`（满足 `WorktreeNameSchema` 的 `[a-z]+(-[a-z0-9]+){0,3}`）。
-3. **投递**。`passes.receive(trigger)`（等价 `Engine.receive`），返回 `'duplicate'` 时不再往下走，改为查这条 Trigger 已有的 decision 与 ticket 一并返回。
-4. **判是否追问**。投递后立刻读该 Trigger 的 disposition：`followupOwners(trigger, store)` 非空说明已有工单认领它（`src/core/model.ts:75`）。这时不接单，返回 `state: 'delivered'` 与认领它的工单 id。依据是 `src/core/evals.ts:148` 的 `leftToWorkers`：工单认领的追问只有它的 worker 能判，主会话去 accept 会被 `workerDecides` 拒绝（`src/core/part.ts:34`）。
-5. **接单**（`accept: true` 且不是追问，即 D2 的默认）。`engine.decide(triggerId, { kind: 'accept', title, scope: title, reason: { code: 'explicitRouted' }, name, note })`，与 `orchestrator_route` 的 accept 完全同形（`src/app/tools/main.ts:88`，accept 分支 `:96`）。`scope` 取 `title`，与现有手路由一致。`explicitRouted` 这个 reason 码已经存在，不需要新增。
+3. **投递**。`passes.receive(trigger)`（等价 `Engine.receive`），返回 `'duplicate'` 时不再往下走：若已有工单认领这条 Trigger，返回被认领的那张工单；否则返回既有 decision 对应的工单。
+4. **判是否追问**。投递后立刻读该 Trigger 的 disposition：`followupOwners(trigger, store)` 非空说明已有工单认领它（`src/core/model.ts:75`）。这时不接单，返回 `state: 'delivered'` 与认领它的工单（含工单卡片）；重复调用走上一步的 duplicate，同样返回被认领的工单。依据是 `src/core/evals.ts:148` 的 `leftToWorkers`：工单认领的追问只有它的 worker 能判，主会话去 accept 会被 `workerDecides` 拒绝（`src/core/part.ts:34`）。
+5. **接单**（`accept: true` 且不是追问，即 D2 的默认）。`engine.decide(triggerId, { kind: 'accept', title, scope: title, reason: { code: 'explicitRouted' }, name, note })`，与 `orchestrator_route` 的 accept 完全同形（`src/app/tools/main.ts:88`，accept 分支 `:96`）。`scope` 取 `title`，与现有手路由一致。`explicitRouted` 这个 reason 码已经存在，不需要新增。若抛 `notAdmissible` 且 reason 是 `not_a_member`，返回 `state: 'refused'` 的结果而不是异常：请求已记录，按 §6.1 写明的处理去面板补人、再用 `orchestrator_route` 接这条 Trigger。
 
 为什么不传 `acknowledgement`：本地模式下工具的返回就是回执，再往主会话发一条「收到」是重复噪音。Channel 留给 result/answer 与追问场景的 ack。
+
+`receive` 与 `decide` 都在主会话的 `quietly` 作用域里执行，与主会话其他工具一致：模型自己提交的请求不会以 `follow_up` relay 或 notice 的形式反向通知主会话，工具返回就是回执。
 
 ### 6.3 幂等
 
@@ -936,7 +939,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `localTrigger` 映射 | `source/threads/actor/human/addressed/channel/meta` 七个字段逐个断言；`meta.threadId` 存在且无 `topic` 键；`actor` 只来自配置 | 去掉 `addressed: 'direct'` 后 Gate 断言变红 |
 | Trigger id 幂等 | 同参数两次同 id；改 request、thread、base 任一得不同 id | 改成随机 id，重复投递测试红 |
 | Gate 通过 | 用 `settingsPolicy`（`src/policy.ts:167`）求值：强度 explicit、`basis.via === 'addressed'`；允许名单为空时不可受理且 reason 为 `not_a_member` | 允许名单为空时错误地受理 |
-| `LocalRequests.submit` | 5 种状态各一条：accepted、delivered（追问）、queued（accept:false）、duplicate、拒绝（不在名单时 `notAdmissible` 被译成人话） | 删 accept 分支，accepted 用例红 |
+| `LocalRequests.submit` | 5 种状态各一条：accepted、delivered（追问，带被认领的工单）、queued（accept:false）、duplicate（有工单认领时返回那张工单）、refused（不在允许名单时返回结果而不是异常，并提示去面板补人） | 删 accept 分支，accepted 用例红；把 refused 改回抛异常，refused 用例红 |
 | 追问不接单 | 先 accept 一条，再用同 thread 加新内容投递，断言 `delivered` 且 `ticket_id` 是原工单 | 去掉 `followupOwners` 判断，`engine.decide` 抛 `workerDecides`（`src/core/part.ts:34`），用例红 |
 | `resolveLocal` 边界 | 8 个配置检查分支各一条（`localHubUnset` 到 `localAuthorInvalid`），其中 author 含三条：`authorName` 带换行、`authorName` 带 `]`、`authorEmail` 带换行；另外空 config 时 `LocalConfigSchema.parse({})` 成功、`SourceRegistry.resolve` 不抛（P0-1） | `hub` 改回必填后，空 config 用例红；放宽 author 检查则三条红 |
 | 空 settings 面板接口 | `GET state`、`GET sources` 在 `settings.sources` 为空、本地 kind 已注册时不抛错（P0-1） | 不修 C21 的回退路径，两个接口 500 |
@@ -1095,7 +1098,6 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `src/app/prompts.ts` | 3 | mode 贯穿 `builtInParts`/`builtIn`/`promptParts`/`composePrompt`；`skills()`、`composeSkill()`、构造函数；`current()` 改走 `defaults()`；新增 `defaults()`/`parts()`。`PART_KEYS` 只加 `skill/local` | 先取上游版本，再逐处加回 mode 参数与分支；GitHub 默认路径逐字保留 |
 | `src/app/context.ts` | 2 | 只在 `sourceSkills` 对象加一个 `local` 键，类型放宽；四个角色常量保持不动 | 并集；`local` 键追加在对象末尾 |
 | `src/app/http.ts` | 2 | `StateView` 加 mode、本地事实字段与可选 `sourceProblem`；提示词页的 `defaults` 改读宿主方法 | 并集；字段与调用加在末尾 |
-| `src/app/store-read.ts` | 2 | 新增 `threadStart` 只读查询（本地线程 root） | 并集；新函数追加在对象里 |
 | `src/app/resources.ts` | 3 | `prompts` 的 Pick 加两个方法、`github/…` 资源按 mode 不注册（Resources 数组与路由表两处） | 取上游数组，把 github 项包成条件；Pick 加字段名 |
 | `src/app/assessment.ts` | 2 | `EvalReadSchema` 按 mode 出变体（R2 P2-7：admission 文本在 `prompts.ts`/`context-local.ts`，不在这里） | 并集；schema 加一个变体，读仓库分支保留 |
 | `src/sources/github.ts` | 3 | `environment`/`facts` 按 mode 收窄，另外十处读取改走 `githubDeployment()`（R2 P0-1） | 取上游函数体，在入口加一次收窄，GitHub 路径保留原文 |
@@ -1229,7 +1231,7 @@ src/core/*            →  不 import 任何本地 git 模块
 | 1 | `docs(local): local mode design v3` | 本文件 | 1 | 无代码 |
 | 2 | `feat(local): hub git adapter` | `infra/local-git.ts`、`tests/local-git.spec.ts`、007 表增量 | 1（无生产调用点） | `pnpm typecheck && pnpm vitest run tests/local-git.spec.ts tests/docs.spec.ts` |
 | 3 | `feat(setup): deployment mode and local checks` | `deployment.ts`（`mode`、单一 `Deployment`、`LocalHub`、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`githubDeployment()`）、`index.ts`、`runtime.ts`（mode 参数与 `SetupHost`、注册期守卫注入与 `SetupProblem` 透出）、`setup.ts`、`sources/registry.ts`（构造参数加可选 guard，`register` 前置守卫）、`app/setup.ts`（分派、`checkAccounts`）、`sources/github.ts` 与 `github-pull.ts` 与 `commands.ts` 的收窄、`infra/environment.ts` 本地分支；`tests/fixtures/deployment.ts`（`testDeployment` 补 `mode`）、`tests/fixtures/host.ts`（`startRuntime` 加 `mode`/`kinds`/`answers`，本地模式跳过 GitHub 种子）、`client/locales.ts`（10 个词条：9 个 `setup.local*` 加 `problemSetupFix.local`；`TEXT` 是字面量键类型，词条不落则 setup 码的 typecheck 过不了）、`app/http.ts`（`setupView` 在非 GitHub 模式先让 `accounts` 返回 null，否则部署页读不存在的字段）、`app/tools/executor.ts`（缺失登录名时 `pr_number` 描述用中性文本回退，构造期不再直接读必填字段）、`sources/github-channel.ts`（可选字段后读 `repository` 与登录名处编译报错，用一次 `githubDeployment()` 收窄）、测试 `local-deployment.spec.ts`；007 表增量 | 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts` |
-| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`app/store-read.ts`（`threadStart`：本地线程的 root）、`app/http.ts`（state 视图的可选 `sourceProblem`）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
+| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`app/http.ts`（state 视图的可选 `sourceProblem`）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
 | 5 | `feat(prompts): local prompt set and skills` | 13 个提示词与技能文件、`prompts/cli.md` 拆分、`app/context-local.ts`、`app/context.ts` 一行、`app/prompts.ts`（mode 贯穿、`defaults()`/`parts()`/`current()`）、`app/http.ts`、`app/resources.ts`、`app/skill-files.ts`、`app/sessions.ts`、`executor/dsh.ts` 文案、`tests/local-prompts.spec.ts`、`tests/local-locales.spec.ts`；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-prompts.spec.ts tests/local-locales.spec.ts tests/prompts.spec.ts tests/docs.spec.ts` |
 | 6 | `docs(local): operations` | `docs/003`、`004`、`006`、`007` 的成文与最终表 | 1 + 3 | `pnpm typecheck && pnpm vitest run tests/docs.spec.ts`；P4 再跑全量 |
 
@@ -1480,7 +1482,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 
 ## 18. 改动面清单
 
-`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（24 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
+`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
 
 | 文件 | 类型 | 改什么 |
 | --- | --- | --- |
@@ -1521,7 +1523,6 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/app/sessions.ts` | 改 | `:320` 的 bundled 判定包含 `'local'`（R2 P2-6） |
 | `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `setup.sourceProblem`（只装注册期拒绝，既有消费方仍读合并后的 `problem`，消费方在 P2b 改）；提交 5：提示词页读宿主方法 |
 | `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册（P2b；P2a 未做） |
-| `src/app/store-read.ts` | 改 | 提交 4：新增 `threadStart`，本地 threadContext 的 root 取线程最早一条 Trigger |
 | `src/executor/dsh.ts` | 改 | `RESUMED`、`RETRIED` 去掉 PR 依赖 |
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |
 | `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*` 等面板词条 |

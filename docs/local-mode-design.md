@@ -124,7 +124,7 @@ C25 决定本地工单的终止态：无 follows 的 ready 报告结束为 `comp
 
 ### 3.3 模块划分
 
-新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
+新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（23 个源文件、2 个提示词与技能、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
 
 ```
 入口             src/app/tools/main.ts        新增 orchestrator_request；eval 读取按 mode 收窄
@@ -843,10 +843,10 @@ v1 只换了角色段、工作段与交付段，评审指出 `dispatch`、`commu
 | `runtime/environment` | 生成段 | 0 | 复用 | 来自执行环境变量 |
 | `runtime/policy` | 生成段 | 0 | 复用 | 来自 Policy |
 | `skill/github` | `skills/dsh-superagent-github/SKILL.md` + `prompts/cli.md` | 全部 | 本地模式不注册 | `gh` 在本地不可用 |
-| `skill/feishu`（配了 Feishu 时注册） | `skills/dsh-superagent-feishu/SKILL.md` + `prompts/cli.md` | 1（`cli.md` 的 gh 用法） | 复用技能正文，`cli.md` 拆成通用段与 `cli-github.md` | 本地模式仍注册 Feishu 技能，旧 `cli.md` 会教 gh（R2 P2-3） |
+| `skill/feishu`（配了 Feishu 时注册） | `skills/dsh-superagent-feishu/SKILL.md` + `prompts/cli.md` | 1（`cli.md` 的 gh 用法） | 复用技能正文并去掉 PR/merged 提法，`cli.md` 拆成通用段与 `cli-github.md` | 本地模式仍注册 Feishu 技能，旧 `cli.md` 会教 gh、技能正文会带 PR 词（R2 P2-3） |
 | `skill/local` | 新增 | — | `skills/dsh-superagent-local/SKILL.md` | hub 操作、分支规则、不推上游 |
 
-13 个新提示词文件（11 个段落文件、1 个技能目录、1 个 `cli-github.md`），另改 1 个 `cli.md`。为什么整份替换而不是在末尾补一段覆盖说明：模型对互相矛盾的指令选择不稳定，前面写「用 gh 做所有 GitHub 操作」、后面写「没有 GitHub」，行为不可预测。代价是两份文案要同步维护；判据是每一段都有对应的 GitHub 版与本地版，改动其中一版时跑 §11.1 的 compose 快照，快照会逼着人看另一版。
+13 个新提示词文件（11 个段落文件、1 个技能目录、1 个 `cli-github.md`），另改 `cli.md` 与 Feishu 技能正文两份。为什么整份替换而不是在末尾补一段覆盖说明：模型对互相矛盾的指令选择不稳定，前面写「用 gh 做所有 GitHub 操作」、后面写「没有 GitHub」，行为不可预测。代价是两份文案要同步维护；判据是每一段都有对应的 GitHub 版与本地版，改动其中一版时跑 §11.1 的 compose 快照，快照会逼着人看另一版。
 
 ### 9.2 接入方式（D4）
 
@@ -890,6 +890,8 @@ export function composePrompt(config: PromptConfig, role: Role, environment?: st
 ### 9.3 团队三段与默认文本
 
 `TEAM_SECTIONS`（`src/app/prompts.ts:14`）仍是 communication、scope、delivery 三段。默认文本由 `Prompts.defaults()` 按 mode 选：冷启动的 `current()`（`:149` 至 `:151`）与面板展示都走它，本地模式用 `team/*-local.md`；模块级 `defaultPrompts()` 保持 GitHub 文本给迁移与旧测试用。
+
+面板的提示词页用 `promptPart.<part>` 词条显示每个 part 的名字；新增 `skill/local` 这个 part 时要在 `src/client/locales.ts` 加 `promptPart.skill/local`（中英「本地技能 / Local skill」），否则面板显示原始 key。
 
 一个必须写明的副作用：`PromptConfig` 里存的是**文本**，不是「用哪个默认」。先在 GitHub 模式保存过提示词版本（`Prompts.save` 把当时的默认值存进 revision），再切到本地模式，会继续用 GitHub 那版文本。处理办法写进部署文档：切模式后去面板的提示词页检查三段，必要时点「恢复默认」。代码上不做自动改写，因为那会覆盖人写过的内容。
 
@@ -968,7 +970,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 1. 在临时目录 `git init --bare hub.git`，推一个初始提交到 `main`（用 `tests/fixtures/git.ts:8` 的 `gitEnv` 与真实 git）。
 2. 以 `mode: local` 启动宿主，`settings.sources.local.config` 指向该裸仓，允许名单里有测试用户，作者配置为 `Local Bot <bot@local>`。
 3. 调 `orchestrator_request`，断言：返回 accepted、工单建起来、`execution.directory` 等于 `<root>/<name>`。
-4. 让执行器真正跑 prepare（模板 A），断言目录存在、`git -C <目录> rev-parse --abbrev-ref HEAD` 是 `ticket/<name>`，且 `git config --get user.email` 等于配置值（P0-4）。
+4. 用同一份 prepare 模板（A）与同一执行环境直接真实执行 `sh -c`（不经过 DshExecutor 的 launch 路径；执行器侧只做代码核对），断言目录存在、`git -C <目录> rev-parse --abbrev-ref HEAD` 是 `ticket/<name>`，且 `git config --get user.email` 等于配置值（P0-4）。后续项：集成夹具改用真实 subprocess（或复用 DshExecutor 的 launch）来覆盖执行器侧写路径，当前只覆盖模板与环境两条。
 5. 用假 worker 替身在工单目录里改一个文件、commit、`git push origin HEAD`，断言 `git -C <hub> rev-parse "refs/heads/ticket/<name>"` 能解析，且 `git -C <hub> log --format='%an <%ae>'` 等于 `Local Bot <bot@local>`。
 6. 用同 thread 再投递一条追问，断言宿主把输入投给了原工单的 Session（`tests/fixtures/host.ts` 记录 delivery）。
 7. 重启宿主（同一个 stateDir），再投一次完全相同的 `orchestrator_request`，断言返回 duplicate 且没有第二条工单。
@@ -1119,6 +1121,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `src/app/skill-files.ts` | 2 | `bundledSkills` 加 `local: load('local')` | 并集；对象加一个键 |
 | `src/app/sessions.ts` | 3 | `:320` 的 bundled 判定加 `'local'` | 取上游三元判断，改成集合包含判断 |
 | `prompts/cli.md`、`prompts/cli-github.md` | 2 与 1 新增 | 通用读法与 gh 用法拆开；`skill/github` 拼两者，`skill/feishu` 只拼通用段（R2 P2-3） | 并集；`cli-github.md` 是新增文件 |
+| `skills/dsh-superagent-feishu/SKILL.md` | 2 | 把 PR 提法改成 issue、merged forwards 改成 forwarded bundles，本地禁用词扫描才扫得干净（P3 的共享改动） | 并集；只改措辞，技能结构不动 |
 | `src/index.ts` | 2 | 读出 `config.mode` 传给 `Runtime`（`Machine` 不加字段，C28） | 并集；构造参数加一个 |
 | `tests/fixtures/deployment.ts` | 2 | `testDeployment` 的返回值补 `mode: 'github'`，否则提交 3 起类型不成立 | 并集；加一个字段 |
 | `tests/fixtures/host.ts` | 3 | 本地模式启动路径、`verifyEnvironment` 的本地 mock、kind 注册按 mode（R2 P2-5） | 取上游夹具，按 mode 分支，GitHub 路径不变 |
@@ -1240,7 +1243,7 @@ src/core/*            →  不 import 任何本地 git 模块
 | 2 | `feat(local): hub git adapter` | `infra/local-git.ts`、`tests/local-git.spec.ts`、007 表增量 | 1（无生产调用点） | `pnpm typecheck && pnpm vitest run tests/local-git.spec.ts tests/docs.spec.ts` |
 | 3 | `feat(setup): deployment mode and local checks` | `deployment.ts`（`mode`、单一 `Deployment`、`LocalHub`、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`githubDeployment()`）、`index.ts`、`runtime.ts`（mode 参数与 `SetupHost`、注册期守卫注入与 `SetupProblem` 透出）、`setup.ts`、`sources/registry.ts`（构造参数加可选 guard，`register` 前置守卫）、`app/setup.ts`（分派、`checkAccounts`）、`sources/github.ts` 与 `github-pull.ts` 与 `commands.ts` 的收窄、`infra/environment.ts` 本地分支；`tests/fixtures/deployment.ts`（`testDeployment` 补 `mode`）、`tests/fixtures/host.ts`（`startRuntime` 加 `mode`/`kinds`/`answers`，本地模式跳过 GitHub 种子）、`client/locales.ts`（10 个词条：9 个 `setup.local*` 加 `problemSetupFix.local`；`TEXT` 是字面量键类型，词条不落则 setup 码的 typecheck 过不了）、`app/http.ts`（`setupView` 在非 GitHub 模式先让 `accounts` 返回 null，否则部署页读不存在的字段）、`app/tools/executor.ts`（缺失登录名时 `pr_number` 描述用中性文本回退，构造期不再直接读必填字段）、`sources/github-channel.ts`（可选字段后读 `repository` 与登录名处编译报错，用一次 `githubDeployment()` 收窄）、测试 `local-deployment.spec.ts`；007 表增量 | 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts` |
 | 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`app/http.ts`（state 视图的可选 `sourceProblem`）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
-| 5 | `feat(prompts): local prompt set and skills` | 13 个提示词与技能文件、`prompts/cli.md` 拆分、`app/context-local.ts`、`app/context.ts` 一行、`app/prompts.ts`（mode 贯穿、`defaults()`/`parts()`/`current()`）、`app/http.ts`、`app/resources.ts`、`app/skill-files.ts`、`app/sessions.ts`、`executor/dsh.ts` 文案、`tests/local-prompts.spec.ts`、`tests/local-locales.spec.ts`；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-prompts.spec.ts tests/local-locales.spec.ts tests/prompts.spec.ts tests/docs.spec.ts` |
+| 5 | `feat(prompts): local prompt set and skills` | 13 个提示词与技能文件、`prompts/cli.md` 拆分（gh 用法移到 `cli-github.md`）、Feishu 技能正文去掉 PR/merged、`promptPart.skill/local` 词条、`app/context-local.ts`、`app/context.ts` 一行、`app/prompts.ts`（mode 贯穿、`defaults()`/`parts()`/`current()`）、`app/http.ts`、`app/resources.ts`、`app/skill-files.ts`、`app/sessions.ts`、`executor/dsh.ts` 文案、`tests/local-prompts.spec.ts`、`tests/local-locales.spec.ts`；007 表增量。说明：`prepareTemplate()` 的代码在提交 2（适配器）已交付，本笔只有它的验收与集成（两套模板文本断言、模板 A 的真实执行）。 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-prompts.spec.ts tests/local-locales.spec.ts tests/prompts.spec.ts tests/docs.spec.ts` |
 | 6 | `docs(local): operations` | `docs/003`、`004`、`006`、`007` 的成文与最终表 | 1 + 3 | `pnpm typecheck && pnpm vitest run tests/docs.spec.ts`；P4 再跑全量 |
 
 三个具体原因：
@@ -1490,7 +1493,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 
 ## 18. 改动面清单
 
-`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
+`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（23 个源文件、2 个提示词与技能、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
 
 | 文件 | 类型 | 改什么 |
 | --- | --- | --- |
@@ -1533,10 +1536,11 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册（P2b；P2a 未做） |
 | `src/executor/dsh.ts` | 改 | `RESUMED`、`RETRIED` 去掉 PR 依赖 |
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |
-| `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*` 等面板词条 |
+| `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*`、`deploymentSourceProblem`、`problemSourceRegistration`、`problemSourceRegistrationFix` 等面板词条；提交 5：`promptPart.skill/local`（本地技能在提示词页的 part 名） |
 | `src/sources/github-channel.ts` | 改 | 提交 3：可选字段后读 `repository`/登录名处用 `githubDeployment()` 收窄 |
 | `src/sources/registry.ts` | 改 | 提交 3：构造函数加可选 guard，`register` 在 kind 生效前调用（P0-1 修复笔） |
-| `prompts/cli.md` | 改 | 只留通用读法，gh 用法移到 `cli-github.md`（R2 P2-3） |
+| `prompts/cli.md` | 改 | 只留通用读法，gh 用法移到 `cli-github.md`（R2 P2-3）；本笔 +2/−4，删掉 gh 的两句、改写两句为通用说法 |
+| `skills/dsh-superagent-feishu/SKILL.md` | 改 | +2/−2，把 `PR` 提法改成 issue、把 `merged forwards` 改成 forwarded bundles，让配了 Feishu 的本地安装也能过禁用词扫描（P3 的共享改动） |
 | `examples/profile.cordis.patch.yml` | 改 | 增加本地模式示例（`mode: local` + 禁用 GitHub 插件那行） |
 | `tests/local-source.spec.ts` | 新 | Trigger 映射、Gate、scope、policy、environment、threadContext |
 | `tests/local-request.spec.ts` | 新 | `LocalRequests.submit` 五态、幂等、追问、`notAdmissible` 译人话 |

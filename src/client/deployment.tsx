@@ -11,7 +11,7 @@ import { InfoTip, Input } from './controls.tsx'
 import { SaveBar, useDraft } from './draft.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { Field, Fields } from './settings-kit.tsx'
-import { setupProblemOf, setupText, type T } from './text.ts'
+import { setupText, type T } from './text.ts'
 import { CheckSetupButton, Hint, KeyValues, Section, SetupMessage } from './widgets.tsx'
 
 export type DeploymentForm = ConfigPageForm | undefined
@@ -47,7 +47,8 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   const accounts = setup.accounts
   const local = localAccountsOf(accounts)
   const github = githubAccountsOf(accounts)
-  const problem = setup.deploymentProblem ?? setupProblemOf(setup)
+  // The Deployment page's main problem is setup's own failure; a refused registration is only a hint here.
+  const problem = setup.deploymentProblem
   // Remote browsers (`memory` mode) are read-only; `unavailable` indicates `dsh-superagent` is still starting.
   const readOnlyHint = !form ? t('deploymentNoForms') : snapshot?.mode === 'memory' ? t('deploymentReadOnly')
     : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
@@ -61,10 +62,10 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   return <form className="dt-form" onSubmit={event => { void draft.submit(event) }}>
     <Fields disabled={draft.busy}>
       <Hint>{t('deploymentIntro')}</Hint>
-      {problem && <div className="dt-row-buttons">
-        <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>
-        {setup.deploymentProblem && setup.sourceProblem && <Hint>{t('deploymentSourceProblem')}</Hint>}
-        <CheckSetupButton />
+      {(problem || setup.sourceProblem) && <div className="dt-row-buttons">
+        {problem && <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>}
+        {setup.sourceProblem && <Hint>{t('deploymentSourceProblem')} <SetupMessage problem={setup.sourceProblem} /></Hint>}
+        {!setup.sourceProblem && <CheckSetupButton />}
       </div>}
       {showAccounts && <Section title={local ? t('deploymentLocal') : t('deploymentDerived')}
         hint={local ? t('deploymentLocalHint') : t('deploymentDerivedHint')}>

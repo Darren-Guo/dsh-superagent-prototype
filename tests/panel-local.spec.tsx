@@ -39,6 +39,25 @@ it('shows a refused Source registration apart from a failed deployment check', a
   await remount()
   expect(text()).toContain(zh['setup.localHubUnset'])
   expect(text()).toContain(zh.deploymentSourceProblem)
+  // Neither kind offers Check again here while a registration is refused: that fix is the profile and a restart.
+  expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
+})
+
+it('keeps a refused registration a hint on the Deployment page, with no Check again button', async () => {
+  goLocal()
+  const refused = problemOf('githubSourceInLocalMode')
+  // Only the registration: setup itself resolved, so there is no deploymentProblem.
+  server.setup = localSetup({ problem: refused, sourceProblem: refused, accounts: localAccounts })
+  await mount()
+  // The overview shows the registration row and no deployment-check failure row.
+  expect(text()).toContain(zh.problemSourceRegistration)
+  expect(text()).not.toContain(zh.problemSetup)
+  at({ page: 'settings', query: { group: 'deployment' } })
+  await remount()
+  // The registration is a hint on the Deployment page, never its main (lead) failure.
+  expect(text()).toContain(zh.deploymentSourceProblem)
+  expect(text()).not.toContain(zh.problemSetup)
+  expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === zh.setupCheck)).toBe(false)
 })
 
 it('keeps the local card readable while its configuration is still empty', async () => {

@@ -168,8 +168,16 @@ function sourceStatuses(): SourceStatusRow[] {
       dropped: server.dropped.filter(item => item.channel.source === kind.kind && item.dropped.at >= dayAgo()) }
   })
 }
+/** The fake state view mirrors the host's fields: a setup failure without a registration also fills deploymentProblem. */
+const setupView = (): SetupView => {
+  const setup = server.setup
+  if (setup.problem && !setup.sourceProblem && !setup.deploymentProblem && setup.problem.place !== 'feishu') {
+    return { ...setup, deploymentProblem: setup.problem }
+  }
+  return setup
+}
 const stateView = (): StateView => ({
-  setup: server.setup, load: { running: server.setup.problem ? 0 : 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers },
+  setup: setupView(), load: { running: server.setup.problem ? 0 : 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers },
   masterId: 'master', paused: server.settings.paused,
   // The panel does not read health; the service script does.
   health: {},
@@ -190,7 +198,9 @@ const settingsView = (): ApiResponse<'GET settings'> => ({
 const overviewView = (): ApiResponse<'GET overview'> => {
   const { problem, feishuProblem, sourceProblem, deploymentProblem } = server.setup
   // The setup row is the deployment check's own failure, as the real route passes runtime.deploymentProblem.
-  const setup = deploymentProblem ?? problem ?? feishuProblem
+  // The fixture's merged `problem` stands for the deployment failure only when no registration is refused; with a
+  // registration problem, only `deploymentProblem` shows the deployment-check row (as the real route passes it).
+  const setup = deploymentProblem ?? (sourceProblem ? undefined : problem) ?? feishuProblem
   return {
     problems: [...setup ? [{ kind: 'setup' as const, ...setup }] : [],
       ...sourceProblem ? [{ kind: 'source-registration' as const, ...sourceProblem }] : [],

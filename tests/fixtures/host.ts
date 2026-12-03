@@ -140,9 +140,11 @@ export interface StartOptions {
   kinds?: readonly ('feishu' | 'github')[]
   /** Extra answers for the subprocess fixture, keyed by argv joined with spaces; they win over the host's own answers. */
   answers?: Record<string, string>
+  /** Reuse this state directory (a restart); when omitted the host creates and later removes a temporary one. */
+  directory?: string
 }
 export async function startRuntime(seed?: (store: Store) => void, options: StartOptions = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
+  const directory = options.directory ?? mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
   const AGENT = join(directory, 'agent-gh'), BOT = join(directory, 'lark-bot')
   const repository = { default_branch: 'master', permissions: { push: true } }
   vi.spyOn(Commands.prototype, 'gh').mockImplementation(async args => args[1] === 'user' ? { login: 'agent-bot' } : repository)
@@ -256,7 +258,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: Start
   for (const cli of [AGENT, BOT]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const seeded = new Store(join(directory, 'orchestrator.sqlite'))
   const sources = { github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT } }, feishu: { enabled: true, config: { cli: BOT } } }
-  seeded.saveSettings(SettingsSchema.parse({ ...seeded.settings(), sources }))
+  // A local-mode host starts with whatever its seed wrote (or what a previous run left), never with the GitHub Sources.
+  if ((options.mode ?? 'github') === 'github') seeded.saveSettings(SettingsSchema.parse({ ...seeded.settings(), sources }))
   seed?.(seeded)
   seeded.close()
   const runtime = new Runtime(ctx, testMachine({ stateDir: directory }), vi.fn(), options.mode)
@@ -303,7 +306,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: Start
     await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
-  async function stop() { await runtime.stop(); vi.restoreAllMocks(); rmSync(directory, { recursive: true, force: true }) }
+  async function stop() { await runtime.stop(); vi.restoreAllMocks(); if (!options.directory) rmSync(directory, { recursive: true, force: true }) }
   /** The Session's model takes its next step, which takes the messages steered in since its last. */
   const step = (sessionId: string) => { steps.get(sessionId)!() }
   /** A step of the worker claims what waits for it, and is cut off before the Session took it. */

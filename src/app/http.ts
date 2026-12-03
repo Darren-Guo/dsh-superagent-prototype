@@ -46,6 +46,8 @@ export interface HttpHost {
   /** Resolved deployment; throws if read while waiting for setup (`!configured()`). */
   readonly deployment: Deployment
   readonly setupProblem?: SetupProblem | undefined
+  /** A Source registration the mode refused, such as the GitHub Source in local mode; separate from setup's own failures. */
+  readonly sourceProblem?: SetupProblem | undefined
   readonly feishuProblem?: SetupProblem | undefined
   configured(): boolean
   links(): LinkTarget
@@ -100,6 +102,8 @@ function setupView(runtime: HttpHost) {
   const github = resolved?.mode === 'github' ? githubDeployment(resolved) : undefined
   return {
     machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
+    // `problem` stays the one row the panel already shows; the registration cause is separate so a later panel can tell the two apart.
+    ...(runtime.sourceProblem ? { sourceProblem: runtime.sourceProblem } : {}),
     accounts: github ? { repository: github.repository, agent: github.github.login, feishu: github.feishu ? { appId: github.feishu.appId, brand: github.feishu.brand, botId: github.feishu.botId, name: github.feishu.name } : null } : null,
   }
 }

@@ -17,7 +17,7 @@ import { Engine, key, reasonText, type EngineForSettings, type ReceiveResult, ty
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { Commands } from '../infra/commands.ts'
-import { githubDeployment, type Deployment, type DeploymentMode, type Machine } from '../deployment.ts'
+import { githubDeployment, type Deployment, type DeploymentMode, type LocalDeployment, type Machine } from '../deployment.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
@@ -43,6 +43,9 @@ import { health, type Health, type SourceContext, type SourceHost } from '../sou
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
 import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
+import type { ContextMessage, ContextPart, ContextPartName } from '../sources/kind.ts'
+import { LocalRequests } from './local.ts'
+import { createLocalKind } from '../sources/local.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
@@ -50,6 +53,9 @@ import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
 const now = (): string => new Date().toISOString()
+/** How many Triggers one local thread-context page reads. */
+const LOCAL_CONTEXT_PAGE = 50
+const localMessage = (trigger: Trigger): ContextMessage => ({ id: trigger.id, from: trigger.actor.id, at: trigger.at, text: trigger.text })
 
 /**
  * Composition root of dsh-superagent that connects `Store`, `Setup`, `Engine`, `SourceRegistry`, `Effects`, `Outbox`, `Passes`, `Sessions`, `Settings`, `Prompts`, `DshExecutor`, and `MasterAssessor`.
@@ -167,11 +173,29 @@ export class Runtime extends Service implements SourceHost {
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
-        get setupProblem() { return runtime.problem() }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
-        get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
+        get setupProblem() { return runtime.problem() }, get feishuProblem() { return setup.feishuProblem },
+        receive: trigger => passes.receive(trigger) }
+      // Local mode binds the request service the orchestrator_request tool calls; GitHub mode binds the GitHub Source context.
+      const local = this.mode === 'local' ? new LocalRequests({
+        masterId, store,
+        configured: () => setup.configured(),
+        deployment: () => {
+          const deployment = setup.deployment
+          if (deployment.mode !== 'local' || !deployment.local) throw new Error('Local mode has no resolved local deployment')
+          return deployment as LocalDeployment
+        },
+        receive: trigger => passes.receive(trigger),
+        decide: (triggerId, outcome) => engine.decide(triggerId, outcome),
+        requestPass: () => { passes.request() },
+      }) : undefined
+      const toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
-        quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
+        quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } },
+        ...(local ? { local } : {}) } as MainToolsHost & ExecutorToolsHost
+      // Kept lazy: the context resolves the deployment when a tool runs, not while the Runtime is constructed.
+      if (this.mode === 'github') Object.defineProperty(toolHost, 'github', { enumerable: true,
+        get: () => runtime.context({ kind: 'github', health: ['github'] }) })
+      this.toolHost = toolHost
       this.ready = this.initialize()
     } catch (error) {
       // Release the database and state lock if initialization fails so an in-process restart can reacquire them.
@@ -191,6 +215,18 @@ export class Runtime extends Service implements SourceHost {
   private problem(): SetupProblem | undefined { return this.registrationProblem ?? this.setup.problem }
   /** Why the Feishu bot is unavailable even though the Feishu Source configures a CLI. */
   get feishuProblem(): SetupProblem | undefined { return this.setup.feishuProblem }
+  /** One page of a local thread's own Triggers, oldest first; pages walk back through the thread's history. */
+  private async readLocalThread(thread: string, part: ContextPartName, cursor?: string): Promise<ContextPart> {
+    if (part === 'parent') return { messages: [], body: {} }
+    if (part === 'root') {
+      const first = this.store.read.threadStart(thread)
+      return { messages: first ? [localMessage(first)] : [], body: {} }
+    }
+    const before = cursor ? this.store.triggers.get(cursor) : undefined
+    const page = this.store.read.threadTriggers(thread, LOCAL_CONTEXT_PAGE, before ? { at: before.at, id: before.id } : undefined)
+    const next = page.length === LOCAL_CONTEXT_PAGE ? page[0]?.id : undefined
+    return { messages: page.map(localMessage), body: {}, ...(next ? { next } : {}) }
+  }
   links(): LinkTarget {
     const resolved = this.setup.configured() ? this.setup.deployment : undefined
     const repository = resolved?.mode === 'github' ? { repository: githubDeployment(resolved).repository } : {}
@@ -211,6 +247,13 @@ export class Runtime extends Service implements SourceHost {
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
   private async initialize(): Promise<void> {
+    // The local Source exists only in local mode and is registered before HTTP routes, whose GET sources reads the registry.
+    if (this.mode === 'local') {
+      this.disposers.push(this.sources.register(createLocalKind({
+        relay: (requestId, text) => { this.sessions.relay(requestId, text) },
+        readThread: (thread, part, cursor) => this.readLocalThread(thread, part, cursor),
+      })))
+    }
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
     if (!await this.setup.run(this.store.settings())) {
@@ -233,7 +276,8 @@ export class Runtime extends Service implements SourceHost {
     const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
       get deployment() { return setup.deployment },
-      get setupProblem() { return runtime.problem() }, get feishuProblem() { return setup.feishuProblem },
+      get setupProblem() { return runtime.problem() }, get sourceProblem() { return runtime.registrationProblem },
+      get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog() }
   }

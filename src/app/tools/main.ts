@@ -5,8 +5,9 @@ import { z } from 'zod'
 import { UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
-import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
+import { AssessmentSchema, EvalReadSchema, LocalEvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
 import { ticketCard } from '../cards.ts'
+import type { LocalRequests } from '../local.ts'
 import { PromptConfigSchema, savePrompts, type Prompts } from '../prompts.ts'
 import { readResource, type MainResourceHost, type ResourceHost } from '../resources.ts'
 import type { Sessions } from '../sessions.ts'
@@ -26,6 +27,8 @@ export interface MainToolsHost {
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly resources: ResourceHost
+  /** The local request service; present only in local mode, where it registers `orchestrator_request`. */
+  readonly local?: Pick<LocalRequests, 'submit'>
   /** Schedules a pass to carry out work queued by an Engine command (such as an Eval or ticket resume). */
   requestPass(): void
   sendReplies(): Promise<void>
@@ -118,6 +121,25 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
     }
   }
 }
+/** `orchestrator_request`: records the operator's words as local work and, by default, starts its ticket. */
+function requestTool(local: Pick<LocalRequests, 'submit'>): Tool {
+  return tool({
+    name: 'orchestrator_request',
+    description: 'Record the operator\'s request from this conversation as local work and, by default, start its ticket. Pass the operator\'s words as written; carry the returned thread to continue the same thread. Never invent a sender, a human flag, or approval.',
+    schema: z.object({
+      request: z.string().trim().min(1).describe('The operator\'s request, verbatim, in their language. Do not summarize or add requirements.'),
+      thread: z.string().trim().regex(/^local:[A-Za-z0-9._-]{1,64}$/).optional()
+        .describe('The thread returned by an earlier orchestrator_request, to continue that thread.'),
+      title: z.string().trim().max(200).optional().describe('A short label for the ticket and the panel; defaults to the first line of the request.'),
+      worktree_name: WorktreeNameSchema.optional()
+        .describe('1-4 lowercase English words in kebab-case for the directory and branch; omit to let the host derive one from the request digest.'),
+      base: z.string().trim().optional().describe('The branch in the local hub to start from; defaults to the hub\'s configured base branch.'),
+      note: z.string().trim().max(300).optional().describe('Routing background or an explicit human constraint, not implementation instructions.'),
+      accept: z.boolean().default(true).describe('true starts the ticket now; false only records the request for Eval or a later orchestrator_route.'),
+    }).strict(),
+    execute: async args => local.submit(args),
+  })
+}
 /**
  * `orchestrator_route`: routing decisions for several triggers in one call, in order. Each runs as its own Engine command; one
  * that is refused, or fails, is answered so, and the others still run.
@@ -154,10 +176,11 @@ function routeTool(host: MainToolsHost): Tool {
 /** Builds the main Session's tools; `agent` scopes prompt preview resources to that Session. */
 export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
   const resources: MainResourceHost = { ...host.resources, sessions: host.sessions, settings: host.settings }
-  return [
+  const tools: Tool[] = [
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
     routeTool(host),
+    ...(host.local ? [requestTool(host.local)] : []),
     tool({
       name: 'orchestrator_ticket_retry',
       description: 'Start a new assignment on an explicit human request to retry a ticket whose worker reported failed or blocked, or whose input was not delivered; the stalled one ends.',
@@ -207,8 +230,11 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_eval_read',
-      description: 'Read more of a candidate\'s context, always with its trigger_id: a message or stub whole by message_id, an image by image_id, the root, the parent, a thread page by cursor, or a file or directory by path.',
-      schema: EvalReadSchema,
+      // Local mode has no repository: its schema has no file or directory, so the description names neither.
+      description: host.local
+        ? 'Read more of a candidate\'s context, always with its trigger_id: a message or stub whole by message_id, an image by image_id, the root, the parent, or a thread page by cursor.'
+        : 'Read more of a candidate\'s context, always with its trigger_id: a message or stub whole by message_id, an image by image_id, the root, the parent, a thread page by cursor, or a file or directory by path.',
+      schema: host.local ? LocalEvalReadSchema : EvalReadSchema,
       execute: async (read, signal) => host.assessor.read(agent, read, signal),
     }),
     tool({
@@ -298,4 +324,5 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       },
     }),
   ]
+  return tools
 }

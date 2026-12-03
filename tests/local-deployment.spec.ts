@@ -221,7 +221,10 @@ describe('the registration-time guard for the GitHub Source', () => {
       expect(host.runtime.sources.kind('github')).toBeUndefined()
       expect(host.runtime.setupProblem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
       const state = await host.api('GET', 'state')
-      expect((state.body.setup as { problem?: unknown }).problem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
+      const view = state.body.setup as { problem?: unknown; sourceProblem?: unknown }
+      expect(view.problem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
+      // The registration cause is separately addressable, so a panel can tell it from setup's own failures.
+      expect(view.sourceProblem).toMatchObject({ place: 'local', code: 'githubSourceInLocalMode' })
     } finally { await host.stop() }
   })
   it('registers a GitHub kind whose stored block is disabled', async () => {

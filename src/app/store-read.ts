@@ -36,6 +36,9 @@ export function storeReads(db: DatabaseSync) {
     return values<Trigger>(`SELECT t.value FROM trigger_thread x JOIN trigger t ON t.id = x.id WHERE x.thread = ? ${place}
       ORDER BY x.at DESC, x.id DESC LIMIT ?`, threadKeyValue, ...before ? [before.at, before.id] : [], limit).reverse()
   },
+  /** The earliest trigger on a thread, for the local Source's topic root. */
+  threadStart: (threadKeyValue: string): Trigger | undefined => values<Trigger>(`SELECT t.value FROM trigger_thread x JOIN trigger t ON t.id = x.id
+    WHERE x.thread = ? ORDER BY x.at ASC, x.id ASC LIMIT 1`, threadKeyValue)[0],
   threadPage: (threadKeyValue: string, offset: number, limit: number): Trigger[] => values(`SELECT t.value FROM trigger_thread x
     JOIN trigger t ON t.id = x.id WHERE x.thread = ? ORDER BY x.at DESC, t.rowid DESC LIMIT ? OFFSET ?`, threadKeyValue, limit, offset),
   /** Nearest non-CI triggers on a thread immediately before and after `(at, id)`. */

@@ -60,6 +60,7 @@ export const LocalConfigSchema = z.object({
   authorName: z.string().trim().default(''),
   authorEmail: z.string().trim().default(''),
 }).strict()
+export type LocalConfig = z.infer<typeof LocalConfigSchema>
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
 /** Source configuration keys that affect deployment setup and trigger a restart when changed. */
 export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = {

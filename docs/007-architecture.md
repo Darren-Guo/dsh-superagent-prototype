@@ -396,6 +396,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/marks.ts` | The marks of the states the views classify: a Ticket's or a Thread's stage, a Source's state and a Decision's outcome, each as a dot, an icon, a tone and a label |
 | `src/client/locales.ts` | All copy in both languages, and the glossary of [001 Domain model](001-domain.md) |
 | `src/client/client.css`, `css.d.ts` | The panel's stylesheet, loaded as text |
+| `src/sources/local.ts` | The local Source kind: the request-to-Trigger mapping, thread keys, Policy and listening scope, the six worker variables, the thread context reader, and the kind the Runtime registers in local mode only |
+| `src/sources/local-channel.ts` | The local Channel: a worker's reply is relayed to the main Session, and its link names the conversation without a deep link |
+| `src/app/local.ts` | `LocalRequests`: checks setup, builds and delivers the Trigger, answers duplicates and follow-ups, and by default accepts the request as a ticket |
 | `src/infra/local-git.ts` | The local hub's git adapter: whether the hub is a bare repository and the commit its base branch names, a ticket branch's name, the two prepare scripts, the commands of a review, and the commands that bring upstream commits into the hub; all of them are produced, never run |
 
 `src/sources/github.ts` and `src/sources/feishu.ts` are also the entries of the two Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch` and `./feishu-watch`. The bundle's `cordis.patch.yml` inserts the three plugins, with Feishu disabled.
@@ -447,6 +450,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/docs.spec.ts` | Numbered documents link only to earlier ones, every local link resolves, no document has merge conflict markers, and this document's tables list every module and every test |
 | `tests/local-git.spec.ts` | The local hub git adapter: inspection, branch names, both prepare templates against the design document, review commands and base sync commands |
 | `tests/local-deployment.spec.ts` | Local deployment resolution and its Setup problems, the empty local configuration, the GitHub entry, the local worker git configuration and its checks, and setup dispatch by mode |
+| `tests/local-source.spec.ts` | The local Trigger mapping, thread keys, Gate strength and refusal, scope, the six worker variables and the thread context reader |
+| `tests/local-request.spec.ts` | `LocalRequests.submit`: accepted, delivered, queued and duplicate outcomes, a retried request, the not-admissible refusal and an incomplete setup |
+| `tests/local-tools.spec.ts` | `orchestrator_request` registered in local mode only, the Eval read schema without file or directory locally, and worker tools without a GitHub context |
+| `tests/local-hub.spec.ts` | The local entry end to end on a real bare hub: request to ticket, duplicate retry and restart, delivery of a follow-up, the prepared directory, the completed ending and the failing gh shim |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

@@ -58,13 +58,13 @@
 | C12 | 回复有两条路：worker 报告经 `reportRelay` 直接 relay 到主会话；工单的 ack/answer/result/attention 走 Outbox 到 `kind.channel.send`，没有 channel 时 ack 被跳过、answer 抛 `noChannel` | `src/app/notices.ts:121` `reportRelay`；`src/app/sessions.ts:171` `relay`、`:104` relay handler；`src/core/replies.ts:36` `reply`、`:43` `acknowledgeAccepted`、`:55` `ackNoChannel`、`:85` `noChannel`；`src/app/outbox.ts:27` `send`；`src/sources/registry.ts:95` `send` |
 | C13 | 主会话工具拿不到 `receive`，且主会话只保留有限工具加插件自己注册的工具 | `src/app/tools/main.ts:20` `MainToolsHost`，`:155` `mainTools`；`src/app/sessions.ts:263` `tools.restrict` |
 | C14 | 提示词按固定顺序拼装，各部分都可用 override 覆盖；内置 Source 技能只有 feishu、github，且 github 技能无条件注册 | `src/app/prompts.ts:14` `TEAM_SECTIONS`，`:24` `PART_KEYS`，`:55` `builtInParts`，`:102` `promptParts`，`:120` `composeSkill`，`:146` `skills`；`src/app/context.ts:14` `sourceSkills` |
-| C15 | 面板的 Source 卡片按 `SourceKind.fields` 通用渲染，部署页把 repository、agent、feishu 写死 | `src/app/http.ts:151` `routes`，`:156` `GET state`，`:105` `stateView`（account 行 `:101`）；`src/app/views/sources.ts:41` `sourcesStatus`；`src/client/source.tsx:14` `SourceCard`；`src/client/deployment.tsx:65` |
+| C15 | 面板的 Source 卡片按 `SourceKind.fields` 通用渲染，部署页把 repository、agent、feishu 写死 | `src/app/http.ts` 的 `routes`、`GET state` 与 `stateView`（account 行在 `setupView` 里）；`src/app/views/sources.ts:41` `sourcesStatus`；`src/client/source.tsx:14` `SourceCard`；`src/client/deployment.tsx:65` |
 | C16 | 文档与文案的自动检查只覆盖一部分：src 与 tests 的文件表强制一一对应；错误码只查 `USER_ERRORS` 与 `REASONS`，`SETUP_PROBLEMS` 的新码不在其中 | `tests/docs.spec.ts:58`、`:63`；`tests/locales.spec.ts:35`（只遍历 `USER_ERRORS`）、`:40`（只遍历 `REASONS`）；面板的 `problemSetupFix.<place>` 词条没有测试（`src/client/overview.tsx:30`） |
 | C17 | bundle 层无条件插入 GitHub Source 插件，它的 `apply` 也无条件注册 kind 并起轮询 | `cordis.patch.yml` 的 insert 列表；`src/sources/github.ts:112` `apply`，`:113` 注册 `githubKind`，`:118` 起 `watch` |
 | C18 | GitHub kind 的 `environment.values` 与 `facts` 直接读 `deployment.repository`、`deployment.github.login`、`deployment.github.noreply` | `src/sources/github.ts:100` 至 `:108`；`src/app/execution-environment.ts:31` 与 `:32` 遍历所有启用 kind 求值；`src/app/runtime.ts:100` 至 `:103` 把环境交给 `Prompts`；`src/app/views/settings.ts:36` 调 `kind.facts` |
 | C19 | 执行器工具在**构造时**读 GitHub 登录名，`pr_number` 分支在执行时调 `readPull` | `src/app/tools/executor.ts:19` `ExecutorToolsHost.github` 必填，`:82` 描述里用 `host.github.deployment.github.login`，`:88` `readPull(host.github, …)`；`src/app/runtime.ts:124` 每个 worker 都构造，`:162` 起 `toolHost.github` getter |
 | C20 | worker 的 git 身份被清空且禁止猜测：`useConfigOnly = true`，`GIT_AUTHOR_*`/`GIT_COMMITTER_*` 全被删除 | `src/infra/environment.ts:56` 清 `GIT_AUTHOR_NAME` 等；`:109` 写 `useConfigOnly = true`；GitHub 模式的作者来源是 `prompts/worker.md:6` 的两个 GitHub 变量 |
-| C21 | `SourceRegistry.resolve` 在存储配置缺失或解析失败时回退 `kind.schema.parse({})`，回退失败直接抛 ZodError，绕过 `SetupError` | `src/sources/registry.ts:135` 至 `:136`；调用者 `src/app/http.ts:156`、`src/app/views/sources.ts:50`、`src/app/settings.ts:122`（`view`）与 `:133`（`block`）；`Setup.run` 只接 `SetupError`（`src/app/setup.ts:45` 至 `:50`） |
+| C21 | `SourceRegistry.resolve` 在存储配置缺失或解析失败时回退 `kind.schema.parse({})`，回退失败直接抛 ZodError，绕过 `SetupError` | `src/sources/registry.ts:135` 至 `:136`；调用者 `src/app/http.ts` 的 `GET state` 路由、`src/app/views/sources.ts:50`、`src/app/settings.ts:122`（`view`）与 `:133`（`block`）；`Setup.run` 只接 `SetupError`（`src/app/setup.ts:45` 至 `:50`） |
 | C22 | Eval 的仓库读取走 GitHub CLI 与 `github/…` 资源，无 GitHub 账号时不可用 | `src/app/tools/main.ts:209` 至 `:212` `orchestrator_eval_read`；`src/app/assessment.ts:266` `readRepositoryPath`；`src/sources/github-read.ts:48` 至 `:56`；`src/infra/commands.ts:85`；`src/app/resources.ts:54` 与 `:209`；`prompts/admission.md:2` |
 | C23 | 保存 Source 配置时的账号校验不分模式：非 feishu block 一律走 `resolveDeployment` | `src/app/settings.ts:167` 调 `checkAccounts`；`src/app/setup.ts:61` 至 `:63` 的实现 |
 | C24 | 模型面文案禁用 `topic` 一词（LEGACY 列表），统一用 thread | `tests/model-surface.spec.ts:50` 的 `['topic', /\btopics?\b/i]`，扫描用例在 `:312` 至 `:318` |
@@ -124,7 +124,7 @@ C25 决定本地工单的终止态：无 follows 的 ready 报告结束为 `comp
 
 ### 3.3 模块划分
 
-新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
+新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（24 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。完整清单在第 18 节。
 
 ```
 入口             src/app/tools/main.ts        新增 orchestrator_request；eval 读取按 mode 收窄
@@ -136,6 +136,7 @@ Source           src/sources/local.ts          kind、Trigger 构造、scope、p
                  src/index.ts                  读 config.mode 传给 Runtime（Machine 不加字段）
                  src/setup.ts                  本地模式错误码与 place
                  src/app/setup.ts              按 mode 分派 resolve 与 checkAccounts
+                 src/app/store-read.ts         threadStart：本地线程的 root
                  src/sources/registry.ts       构造参数加可选 guard；register 前置守卫
                  src/infra/environment.ts      按 mode 写/校验 worker git 环境
                  src/sources/github.ts         environment/facts 按 mode 收窄；十处读取走 githubDeployment()
@@ -375,7 +376,7 @@ Gate 的走向（`src/policy.ts:191`）：`allowed` 命中且 `addressed: 'direc
 
 ### 5.9 threadContext
 
-实现它，数据来自 `store.read.threadTriggers`：`root` 返回本线程最早的 Trigger，`thread` 按游标返回该线程的 Trigger 列表（每条把 `text` 当消息正文，id 用 trigger id），`parent` 返回空。
+实现它，数据来自 `store.read`：`root` 用新增的 `threadStart`（最早一条 Trigger，P2a 补的只读查询），`thread` 用 `threadTriggers` 按游标返回该线程的 Trigger 列表（每条把 `text` 当消息正文，id 用 trigger id），`parent` 返回空。
 
 代价：`TriggerContext.read` 的入参只有 `commands`（`src/sources/kind.ts:69`），拿不到 store，所以本地 kind 是 `createLocalKind(host)` 时把 `readThread` 注入进去。和第 5.5 节同一个原因：本地 kind 需要宿主注入能力。
 
@@ -631,7 +632,8 @@ GitHub 模式的错误码与顺序一字不改：`resolveDeployment` 的 GitHub 
 
 | 位置 | 用途 | 本地模式处理 |
 | --- | --- | --- |
-| `src/app/http.ts:101` `stateView` 的 accounts | 面板部署页展示 | 分支：本地返回 `{ mode, local: { hub, upstream, base, operator, authorName, authorEmail } }` |
+| `src/app/http.ts` 的 `setupView` 里的 accounts | 面板部署页展示 | 分支：本地返回 `{ mode, local: { hub, upstream, base, operator, authorName, authorEmail } } |
+| `src/app/http.ts` 的 `setupView` 的 `problem` 与 `sourceProblem` | 面板部署页的 Setup 问题 | `problem` 保留合并行给既有消费方；P2a 另加可选 `sourceProblem`，只装注册期拒绝，为 P2b 的面板区分「注册期问题」与「部署检查失败」留位；消费方在 P2b 改 |
 | `src/app/views/settings.ts:36` `kind.facts(setup.deployment)` | Source 卡片事实 | GitHub kind 的 facts 按 mode 返回空对象（C18） |
 | `src/app/runtime.ts:151` `pullEndNotices` | 工单因 PR 结束时的对外消息 | 只在 GitHub 模式调用 |
 | `src/app/runtime.ts:185` `links()` | 给 Channel 拼链接 | 本地模式只带 feishu 部分 |
@@ -1033,7 +1035,8 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 - 交付：
   - `src/sources/local.ts`、`local-channel.ts`、`src/app/local.ts`、`orchestrator_request`、`Runtime` 注册与 `toolHost.local`、`toolHost.github` 可选。
   - 完整 P0-3 中性化：`src/app/tools/executor.ts` 的可选 `github` 上下文与 `readPull` 分支（中性文本回退已在 P1）；`src/app/assessment.ts` 的 `EvalReadSchema` 按 mode 出变体，`src/app/tools/main.ts` 用 `.omit()` 收窄（R2 P2-7 的归属）。
-  - 面板：`stateView` 的 mode 与本地事实、部署页本地四行与 `deploymentLocal*` 词条（setup 词条已在 P1）；`examples/profile.cordis.patch.yml` 本地示例。
+  - 面板与资源：`stateView` 的 mode 与本地事实、部署页本地四行与 `deploymentLocal*` 词条（setup 词条已在 P1）；`examples/profile.cordis.patch.yml` 本地示例。
+  - P2b 才做、P2a 未做：`src/app/resources.ts` 的本地资源过滤（本地模式不注册 `github/…`），以及 `stateView.sourceProblem` 的面板消费方。
   - 测试替身与用例：`tests/panel-source.spec.tsx`、`tests/panel-deployment.spec.tsx`、`tests/panel-local.spec.tsx`、`tests/local-source.spec.ts`、`tests/local-request.spec.ts`、`tests/local-tools.spec.ts`、`tests/local-hub.spec.ts`（`tests/fixtures/host.ts` 的 `mode`/`kinds`/`answers` 已在 P1 扩展）。
   - 007 表补本阶段新增的 src 与 spec。
 - 不做：提示词本地化、hub 的真实 prepare（集成里仍用 `mkdir` 占位，真实分支在 P3）。
@@ -1091,7 +1094,8 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | `src/app/tools/executor.ts` | 3 | `pr_number` 描述与 `readPull` 分支按 mode 中性化，`github` 上下文改可选，都在既有工具定义里 | 取上游工具定义，把描述与 `readPull` 调用包成条件 |
 | `src/app/prompts.ts` | 3 | mode 贯穿 `builtInParts`/`builtIn`/`promptParts`/`composePrompt`；`skills()`、`composeSkill()`、构造函数；`current()` 改走 `defaults()`；新增 `defaults()`/`parts()`。`PART_KEYS` 只加 `skill/local` | 先取上游版本，再逐处加回 mode 参数与分支；GitHub 默认路径逐字保留 |
 | `src/app/context.ts` | 2 | 只在 `sourceSkills` 对象加一个 `local` 键，类型放宽；四个角色常量保持不动 | 并集；`local` 键追加在对象末尾 |
-| `src/app/http.ts` | 2 | `StateView` 加 mode 与本地事实字段；提示词页的 `defaults` 改读宿主方法 | 并集；字段与调用加在末尾 |
+| `src/app/http.ts` | 2 | `StateView` 加 mode、本地事实字段与可选 `sourceProblem`；提示词页的 `defaults` 改读宿主方法 | 并集；字段与调用加在末尾 |
+| `src/app/store-read.ts` | 2 | 新增 `threadStart` 只读查询（本地线程 root） | 并集；新函数追加在对象里 |
 | `src/app/resources.ts` | 3 | `prompts` 的 Pick 加两个方法、`github/…` 资源按 mode 不注册（Resources 数组与路由表两处） | 取上游数组，把 github 项包成条件；Pick 加字段名 |
 | `src/app/assessment.ts` | 2 | `EvalReadSchema` 按 mode 出变体（R2 P2-7：admission 文本在 `prompts.ts`/`context-local.ts`，不在这里） | 并集；schema 加一个变体，读仓库分支保留 |
 | `src/sources/github.ts` | 3 | `environment`/`facts` 按 mode 收窄，另外十处读取改走 `githubDeployment()`（R2 P0-1） | 取上游函数体，在入口加一次收窄，GitHub 路径保留原文 |
@@ -1225,7 +1229,7 @@ src/core/*            →  不 import 任何本地 git 模块
 | 1 | `docs(local): local mode design v3` | 本文件 | 1 | 无代码 |
 | 2 | `feat(local): hub git adapter` | `infra/local-git.ts`、`tests/local-git.spec.ts`、007 表增量 | 1（无生产调用点） | `pnpm typecheck && pnpm vitest run tests/local-git.spec.ts tests/docs.spec.ts` |
 | 3 | `feat(setup): deployment mode and local checks` | `deployment.ts`（`mode`、单一 `Deployment`、`LocalHub`、`LocalConfigSchema`、`resolveGithub`/`resolveLocal`、`githubDeployment()`）、`index.ts`、`runtime.ts`（mode 参数与 `SetupHost`、注册期守卫注入与 `SetupProblem` 透出）、`setup.ts`、`sources/registry.ts`（构造参数加可选 guard，`register` 前置守卫）、`app/setup.ts`（分派、`checkAccounts`）、`sources/github.ts` 与 `github-pull.ts` 与 `commands.ts` 的收窄、`infra/environment.ts` 本地分支；`tests/fixtures/deployment.ts`（`testDeployment` 补 `mode`）、`tests/fixtures/host.ts`（`startRuntime` 加 `mode`/`kinds`/`answers`，本地模式跳过 GitHub 种子）、`client/locales.ts`（10 个词条：9 个 `setup.local*` 加 `problemSetupFix.local`；`TEXT` 是字面量键类型，词条不落则 setup 码的 typecheck 过不了）、`app/http.ts`（`setupView` 在非 GitHub 模式先让 `accounts` 返回 null，否则部署页读不存在的字段）、`app/tools/executor.ts`（缺失登录名时 `pr_number` 描述用中性文本回退，构造期不再直接读必填字段）、`sources/github-channel.ts`（可选字段后读 `repository` 与登录名处编译报错，用一次 `githubDeployment()` 收窄）、测试 `local-deployment.spec.ts`；007 表增量 | 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-deployment.spec.ts tests/deployment.spec.ts tests/environment.spec.ts tests/docs.spec.ts` |
-| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
+| 4 | `feat(local): local source, request tool, worker startup` | `sources/local.ts`、`local-channel.ts`、`app/local.ts`、`runtime.ts` 注册与 `toolHost`、`tools/main.ts`、`tools/executor.ts`（可选 `github` 上下文与 `readPull` 分支；中性文本回退已在提交 3）、`assessment.ts`（`EvalReadSchema` 变体）、`app/store-read.ts`（`threadStart`：本地线程的 root）、`app/http.ts`（state 视图的可选 `sourceProblem`）、`client/deployment.tsx`、`client/locales.ts`（`deploymentLocal*` 等面板词条；setup 词条已在提交 3）、`examples/profile.cordis.patch.yml`、面板两 spec、`panel-local` 与本地入口/工具/集成 spec；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-*.spec.ts tests/panel-local.spec.tsx tests/panel-source.spec.tsx tests/panel-deployment.spec.tsx tests/docs.spec.ts` |
 | 5 | `feat(prompts): local prompt set and skills` | 13 个提示词与技能文件、`prompts/cli.md` 拆分、`app/context-local.ts`、`app/context.ts` 一行、`app/prompts.ts`（mode 贯穿、`defaults()`/`parts()`/`current()`）、`app/http.ts`、`app/resources.ts`、`app/skill-files.ts`、`app/sessions.ts`、`executor/dsh.ts` 文案、`tests/local-prompts.spec.ts`、`tests/local-locales.spec.ts`；007 表增量 | 1 + 2 + 3 | `pnpm typecheck && pnpm vitest run tests/local-prompts.spec.ts tests/local-locales.spec.ts tests/prompts.spec.ts tests/docs.spec.ts` |
 | 6 | `docs(local): operations` | `docs/003`、`004`、`006`、`007` 的成文与最终表 | 1 + 3 | `pnpm typecheck && pnpm vitest run tests/docs.spec.ts`；P4 再跑全量 |
 
@@ -1476,7 +1480,7 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 
 ## 18. 改动面清单
 
-`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 34 个既有文件（23 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
+`新` 表示新增文件，`改` 表示修改。路径相对仓库根。数量：新增 27 个文件（5 个源文件、13 个提示词与技能、9 个测试），改 35 个既有文件（24 个源文件、1 个提示词、1 个示例、4 个测试文件与夹具、4 份文档，加本设计文档）。
 
 | 文件 | 类型 | 改什么 |
 | --- | --- | --- |
@@ -1515,8 +1519,9 @@ git push --force-with-lease origin HEAD:refs/heads/ticket/<name>
 | `src/app/context.ts` | 改 | `sourceSkills` 加 `local` 键，类型放宽（一行） |
 | `src/app/skill-files.ts` | 改 | `bundledSkills` 加 `local: load('local')`（R2 P2-6） |
 | `src/app/sessions.ts` | 改 | `:320` 的 bundled 判定包含 `'local'`（R2 P2-6） |
-| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实；提交 5：提示词页读宿主方法 |
-| `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册 |
+| `src/app/http.ts` | 改 | 提交 3：`setupView` 非 GitHub 模式 `accounts` 先返回 null；提交 4：`stateView` 的 mode 与本地事实，另加可选 `setup.sourceProblem`（只装注册期拒绝，既有消费方仍读合并后的 `problem`，消费方在 P2b 改）；提交 5：提示词页读宿主方法 |
+| `src/app/resources.ts` | 改 | `prompts` 的 Pick 加 `defaults`/`parts`；`github/…` 资源按 mode 不注册（P2b；P2a 未做） |
+| `src/app/store-read.ts` | 改 | 提交 4：新增 `threadStart`，本地 threadContext 的 root 取线程最早一条 Trigger |
 | `src/executor/dsh.ts` | 改 | `RESUMED`、`RETRIED` 去掉 PR 依赖 |
 | `src/client/deployment.tsx` | 改 | 部署页按 mode 显示本地四行 |
 | `src/client/locales.ts` | 改 | 提交 3：9 个 `setup.local*` 与 `problemSetupFix.local` 共 10 个词条（`TEXT` 字面量键类型强制）；提交 4：`deploymentLocal*` 等面板词条 |

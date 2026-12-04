@@ -74,14 +74,14 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.1-rc.3
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm install && pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null
 dsh plugin --profile superagent add "link:$PWD"
 ```
 
-The pinned version above is public; other versions must satisfy `engines.dsh` in `package.json`.
+The pinned version above is public and matches `engines.dsh` (`^0.2.2-rc.5`); a later 0.2.x within that range also works. An older host (0.2.1 or earlier) lacks the subagent API (`waitForTreeWork`, `listDescendants`, `interrupt`) this build calls: it is refused at startup with a `worker` health problem naming the missing methods, so upgrade DSH instead of downgrading the plugin.
 
 The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
 
@@ -90,6 +90,8 @@ Run the profile-creation command only for a new installation. If the profile alr
 ## Local mode
 
 `mode: local` runs dsh-superagent without a GitHub account. The operator asks in the main Session, the worker commits to a branch in a local bare hub, and a person reviews that branch and pushes it upstream by hand. Only the mode and the GitHub plugin switch live in `cordis.patch.yml`; everything else is panel configuration.
+
+> **Before first start, confirm a model provider works in this profile.** The Web profile template points at the DeepSeek account, and a fresh profile may have no usable model or an exhausted quota; the main Session then fails before any request reaches `orchestrator_request`, which looks like the local setup not working. Open a plain conversation in the profile (or configure a provider in its model settings) and make sure it answers before creating the hub. [Local mode](#local-mode) below assumes that check passed.
 
 ### What runs locally
 

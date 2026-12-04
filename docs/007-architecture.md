@@ -1,6 +1,6 @@
 # 007 Architecture
 
-This is the developer guide to the implementation. It maps the concepts in [001 Domain model](001-domain.md) through [006 Deployment](006-deployment.md) to classes, interfaces and files. Start with the runtime and Engine, then use the module and test tables as a code index.
+This is the developer guide to the implementation. It maps the concepts in [001 Domain model](001-domain.md) through [006 Deployment](006-deployment.md) to classes, interfaces and files. Start with the runtime and Engine, then use the module and test tables as a code index. The implementation supports DeepSeek Harness `^0.2.2-rc.5` and its `@deepseek-ai/dsh-*` packages; where this guide names a DeepSeek Harness service method, that version's `.d.ts` is the reference.
 
 ## Core classes and glue
 
@@ -352,7 +352,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
 | `src/executor/dsh.ts` | The DshExecutor, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
-| `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
+| `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled. `stopSubagents` interrupts the current turn of each live descendant, kills that child's shell jobs by its Session id, then waits for the whole tree with `waitForTreeWork`; a descendant that ended before the stop counts as success, while Activations and the worker Session stay reusable. The DshExecutor also refuses a subagents service without `waitForTreeWork`, `listDescendants` and `interrupt`, naming the missing methods in the `worker` health entry |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -417,7 +417,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
-| `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |
+| `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a stop that interrupts descendants' current turns, kills their shell jobs, waits for the tree and keeps the worker Session reusable; the startup check for `waitForTreeWork`, `listDescendants` and `interrupt` |
 | `tests/bundle-patch.spec.ts` | The bundle's patch, read as DeepSeek Harness reads it, and the agent preset of Executor Sessions it defines |
 | `tests/effects.spec.ts` | The effect queue: coalescing, limits, retries with backoff, health and shutdown |
 | `tests/passes.spec.ts` | Passes: one at a time, the ones asked for during a pass run as one after it, and the runtime health a failed pass reports |
@@ -458,6 +458,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/local-prompts.spec.ts` | The local prompt set: cold-start local team text, role-specific handoff, local parts and skills with no remote words, one part set per mode, skill-name collisions, the local skill metadata, and GitHub compose against a checked-in baseline snapshot |
 | `tests/local-locales.spec.ts` | Copy for every Setup problem and place, the local deployment and problem copy in both languages, and the model-facing word ban in local prompts and skills |
 | `tests/panel-local.spec.tsx` | Local mode on the panel: a refused Source registration shown apart from a failed deployment check with its own fix copy, an empty local configuration still rendering, and the local deployment copy in both languages |
+
+Where a fake implements a DeepSeek Harness service, the installed package's `.d.ts` is the source of truth: the subagent service's method names are copied from it, and an old or invented name is a compile error the tests catch.
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

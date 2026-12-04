@@ -393,6 +393,8 @@ Gate 的走向（`src/policy.ts:191`）：`allowed` 命中且 `addressed: 'direc
 
 **工具调用在接单后失败**：`orchestrator_request` 的「投递」与「接单」是两个引擎命令。若投递成功、接单失败（例如允许名单在上一次调用后被改），Trigger 留在库里，状态是待评估；模型可以再调 `orchestrator_route` 接单，或让 Eval 处理（需要 `eval.mode: auto` 且有规则命中）。工具返回里写明这一点，不假装原子。
 
+**工单结束时的停止**：0.2.2 的 `interrupt` 只取消当前 turn，不释放会话。工单结束时，执行器按 `listDescendants` 找出还活着的子孙子代理，逐个 `interrupt` 它们当前的 turn，再按各自子会话的 id 杀掉它们名下的 shell 作业，最后用 `waitForTreeWork` 等整棵树安静；在停止开始前已经结束的子孙算成功。子代理的 Activation 保留，可以复用；worker Session 不关，仍然对新子代理开放。这与「释放子代理」的旧说法不同：现在没有释放这一步。
+
 ## 6. orchestrator_request 工具
 
 ### 6.1 签名
@@ -628,6 +630,8 @@ GitHub 模式的错误码与顺序一字不改：`resolveDeployment` 的 GitHub 
 代价：本地模式的校验不验证「GitHub 凭据能用」，因为本地模式不需要它；它验证的是相反的事——环境里没有能用的 GitHub 凭据，且有确定的提交身份。
 
 `verifyDirectory`（`src/infra/environment.ts:149`，检查工单目录里没有 `credential.*` 与 `http.*extraheader`）两种模式都保留。本地克隆同样可能被操作者的全局 git 配置污染。
+
+另有一条与 mode 无关的启动能力断言：`DshExecutor` 构造时检查 subagents 服务是否提供 `waitForTreeWork`、`listDescendants`、`interrupt`。缺一个就抛 `UnsupportedDshError`，把缺失的方法名写进 `worker` 健康项；`stopWork` 在工单结束后不吞这个错误。它校验的是 DSH 版本能力而不是配置，所以不放进 `verifyEnvironment`。支撑版本见 §10。
 
 ### 7.6 消费点清单
 
@@ -930,6 +934,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | 提示词 | `context.ts` 常量不变；模块级 `defaultPrompts()`/`builtInParts()` 默认 mode 为 `github`，GitHub 模式 compose 逐字不变；`tests/prompts.spec.ts` 的段名与内置文本断言不改 | compose 快照 + `tests/prompts.spec.ts` 不改而绿 |
 | 数据 | 新表、新 KV 命名空间都不用；本地模式数据只在本地模式产生 | 不迁移 |
 | bundle | 仓库的 `cordis.patch.yml` 不改，本地 kind 不进 bundle | `tests/bundle-patch.spec.ts` 不改 |
+| 依赖与支撑版本 | 支撑 DSH `^0.2.2-rc.5`，engines 与 devDependencies 同步（cordis 4.1.0、schemastery 3.19.0 随该版本），GitHub 与本地两模式共用同一套依赖；子代理服务缺 `waitForTreeWork`/`listDescendants`/`interrupt` 时 `worker` 健康项带缺失名，不静默 | `pnpm list @deepseek-ai/dsh-subagent --depth 0` 报 0.2.2-rc.5；启动后 `GET overview` 没有缺 API 的 health problem |
 | GitHub 源误启用 | 本地模式下 GitHub kind 在注册期被拒绝注册，并记录 `SetupProblem(githubSourceInLocalMode)`，部署页可见；kind 不注册，所以没有每轮红健康 | 真实 host 注册顺序四情形：无设置块（按默认启用）拒绝并出现在 `GET state.setup.problem`、`enabled:false` 注册、坏 config 降级后注册、完全不加载 GitHub 插件无问题 |
 
 不能保证的三件事，写在这里而不是藏起来：
@@ -962,6 +967,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 | 两角色 handoff 互斥 | worker 的 handoff 文本不出现 `orchestrator_reply`，orchestrator 的 handoff 文本不出现 `orchestrator_report`；两个角色各读自己那份 `handoff-local-<role>.md`；两份都保留共享规则：model retry 诊断留在工单卡片的 `model_retry`，空 final 保留成功报告 | 把两份 handoff 合回一份、互相抄工具名、或分家时丢掉共享规则，用例红 |
 | GitHub 模式不外露本地技能 part | `Prompts.parts()` 隐藏当前模式不注册的 skill part：GitHub 模式的 parts 表不含 `skill/local`，本地模式不含 `skill/github`。`tests/tools.spec.ts` 的 defaults parts 期望是**过滤后的表**（GitHub 模式少 `skill/local` 一行）；面板 fake 的 `GET prompts` 应用同一过滤，`panel-prompts` 期望同一张表，仓库里不再留 16 键的旧表——这是评审要求的行为变更，不是回归 | 不按 mode 过滤时，GitHub 模式会露出本地技能文本，用例红；面板 fake 不过滤时，期望表与真实视图对不上 |
 | 技能注册元数据 | GitHub 模式的团队 `skills.local` 完整保留：正文取团队、description 取正文前 120 字、无 resourceBase（与基线一致）；本地模式取 `skills/dsh-superagent-local/SKILL.md` 的 frontmatter description 与 `skills/dsh-superagent-local` 的 resourceBase。注册元数据由导出的 `Sessions.skillRegistration` 生成，`bindSkills` 复用 | 把内置元数据漏进 GitHub 团队技能、或本地注册少了 resourceBase 时红 |
+| 能力断言与后台停止 | 子代理服务缺 `waitForTreeWork`/`listDescendants`/`interrupt` 时构造抛 `UnsupportedDshError`，`worker` 健康项带缺失名，`stopWork` 不吞；工单结束时 `interrupt` 子孙当前 turn、按子会话 id 杀 shell 作业、`waitForTreeWork` 收敛，提前结束的子孙算成功，Activation 保留、worker Session 仍可收新子代理 | 把 API 换回旧名或吞掉停止错误时 `tests/background.spec.ts` 红、健康项缺名 |
 | 提示词与技能按 mode 选 | 本地模式技能列表无 `github`、有 `local`；本地技能的描述与 `resourceBase` 与 GitHub 技能同形；配了 Feishu 时注册的技能正文不含 gh 用法（R2 P2-3、P2-6） | 不拆 cli，feishu 技能仍带 gh；漏 `sessions.ts` 的 bundled 判定，本地技能描述退化 |
 | 词条覆盖 | `src/client/locales.ts` 的 `TEXT` 表里存在 `setup.<code>`（全部 `SETUP_PROBLEMS`）与 `problemSetupFix.<place>`（全部 place）；配对由 `TEXT` 的二元组类型保证，不再分语言各查一次（C29、P2-1） | 漏 `problemSetupFix.local`，面板显示原始 key |
 | eval 读取按 mode 收窄 | 本地模式下 `orchestrator_eval_read` 的 schema 拒绝 `file`/`directory`；`resources.ts` 不注册 `github/…`（P1-6） | 不收窄，评估器读仓库时抛 TypeError |
@@ -999,7 +1005,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 
 ### 11.4 真假判据与负向对照
 
-每条关键测试都要做一次「删掉实现看红」的对照，把结果写进提交信息或测试注释。至少这 8 条：
+每条关键测试都要做一次「删掉实现看红」的对照，把结果写进提交信息或测试注释。至少这 9 条：
 
 1. 去掉 `addressed: 'direct'`：Gate 与 accept 用例红。
 2. 去掉 `followupOwners` 判断：追问用例红（`workerDecides`）。
@@ -1009,6 +1015,7 @@ grep -nEi 'github|pull request|\bPRs?\b|\bgh \b|merge' <(node compose-local-prom
 6. 去掉 `problemSetupFix.local` 词条：面板用例红。
 7. 去掉注册期守卫：本地模式下 GitHub kind 被注册且 `GET state.setup.problem` 为空，「无设置块被拒」用例红（P1 修复笔已实做一次）。
 8. 把 `authorName` 的换行检查放行：`resolveLocal` 边界里 author 那条红，且错误会晚到 `worker-gitconfig` 变成 `environmentFailed`。
+9. 把子代理 API 换回旧名（`waitForTreeWork`、`listDescendants`、`interrupt` 任一个）：`tests/background.spec.ts` 的停止与能力断言红。这条把依赖版本漂移固化成回归点。
 
 ### 11.5 手工验收（不进自动测试）
 
@@ -1151,11 +1158,11 @@ git log --format= --name-only upstream/main..HEAD -- src/core
 # 2) Source 接口零改动：不加字段、不加方法
 git log --format= --name-only upstream/main..HEAD -- src/sources/kind.ts src/sources/host.ts
 
-# 3) 打包与 bundle 配置零改动
-git log --format= --name-only upstream/main..HEAD -- cordis.patch.yml package.json tsdown.config.ts
+# 3) 打包与 bundle 配置零改动（package.json 只看依赖段，见下）
+git log --format= --name-only upstream/main..HEAD -- cordis.patch.yml tsdown.config.ts
 ```
 
-三条命令输出都为空，才算「核心不动、本地模式是一个前端」。用 `upstream/main..HEAD` 而不是 `8c32a9d...HEAD`：后者在 rebase 之后会把上游从分叉点到 `upstream/main` 对同一批文件的改动算成我们的（R2 P2-1，本机 `/tmp` 复现）。`git log --format= --name-only` 只列我们这一侧提交碰过的路径，含义与承诺一致。rebase 前基线快照（§15.2）仍用 `8c32a9d...HEAD`，两处判据的用途不同。
+三条命令输出都为空，再加上 `package.json` 只动依赖段，才算「核心不动、本地模式是一个前端」。`package.json` 不在零改动范围内：支撑版本升到 DSH `^0.2.2-rc.5` 时 `dependencies`/`devDependencies`/`engines` 要跟着改（cordis 4.1.0、schemastery 3.19.0 随该版本），`exports`、`scripts` 与 bundle 配置不动；用 `git diff upstream/main..HEAD -- package.json` 人工确认只动这几段。用 `upstream/main..HEAD` 而不是 `8c32a9d...HEAD`：后者在 rebase 之后会把上游从分叉点到 `upstream/main` 对同一批文件的改动算成我们的（R2 P2-1，本机 `/tmp` 复现）。`git log --format= --name-only` 只列我们这一侧提交碰过的路径，含义与承诺一致。rebase 前基线快照（§15.2）仍用 `8c32a9d...HEAD`，两处判据的用途不同。
 
 任何一条出现文件，说明设计被实现带偏：要么改实现，要么把这条承诺正式作废并在本文档里写清。
 

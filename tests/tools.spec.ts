@@ -355,6 +355,29 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
 })
 
+it('reads a long transcript page by page and marks history it did not read', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const event = (seq: number, text: string) => ({ type: 'event', event: { type: 'assistant/message', seq, time: 0,
+    data: { message: { role: 'assistant', content: [{ type: 'text', text }] } } } })
+  vi.mocked(h.controller.events).mockImplementation((async (request: { beforeSeq?: number }) => request.beforeSeq === undefined
+    ? { records: [event(3, 'Newest message.')], hasMore: true, cursor: 3 }
+    : { records: [event(1, 'Oldest message.')], hasMore: false, cursor: 1 }) as never)
+  const transcript = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text
+  const lines = transcript.split('\n').map(line => JSON.parse(line) as { type: string; preview: string; read: string })
+  // Newest first, with read indices that still address the same message through ticket/<id>/message/<n>.
+  expect(lines.map(line => line.preview)).toEqual(['Newest message.', 'Oldest message.'])
+  expect(lines.map(line => line.read)).toEqual([`ticket/${ticket.id}/message/1`, `ticket/${ticket.id}/message/0`])
+  expect(lines.some(line => line.type === 'truncated')).toBe(false)
+  // When more than the page budget remains, the first line says so instead of silently dropping older messages.
+  vi.mocked(h.controller.events).mockImplementation((async (request: { beforeSeq?: number }) => {
+    const seq = request.beforeSeq === undefined ? 100 : request.beforeSeq - 1
+    return { records: [event(seq, `Message ${seq}.`)], hasMore: true, cursor: seq }
+  }) as never)
+  const truncated = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text.split('\n').map(line => JSON.parse(line) as { type: string })
+  expect(truncated[0]!.type).toBe('truncated')
+  expect(await h.runTool(sessionId, 'orchestrator_read', { resource: `ticket/${ticket.id}/message/0` })).toBeDefined()
+})
+
 it('reads a trigger once with the message it replies to and the messages around it on its thread, without the CI runs', async () => {
   const at = (minute: number) => `2026-10-06T00:0${minute}:00.000Z`
   const message = (id: string, minute: number, overrides: Record<string, unknown> = {}) => ({ ...feishu(id, `message ${id}`, { root_id: 'om_root', ...overrides }), at: at(minute) })

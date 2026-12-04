@@ -305,6 +305,48 @@ describe('a worker whose work runs in the background', () => {
     // Its Session still admits subagents, as when the ticket resumes.
     expect(() => h.subagents.spawn(one.sessionId)).not.toThrow()
   })
+  it('keeps the startup subagent capability problem after ordinary background work', async () => {
+    await h.stop()
+    h = await startRuntime(undefined, { legacySubagents: true })
+    expect(h.runtime.health.worker?.state).toBe('error')
+    expect(h.runtime.health.worker?.detail).toContain('lacks')
+    // A successful ticket launch processes events through background work; it must not clear the host problem.
+    await h.acceptedTicket(feishu('1', '@bot 修一'))
+    await h.runtime.idle()
+    expect(h.runtime.health.worker?.state).toBe('error')
+    expect(h.runtime.health.worker?.detail).toContain('lacks')
+  })
+  it('keeps a wrapped subagent capability error after a ticket ends', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    // The host was complete at construction, so unsupportedHost is false; losing the methods now makes both stop
+    // attempts fail with the capability error wrapped in an AggregateError.
+    const service = h.subagents.service as unknown as Record<string, unknown>
+    delete service.waitForTreeWork
+    delete service.interrupt
+    h.runtime.engine.stopTicket(one.ticket.id)
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(h.runtime.health.worker?.state).toBe('error')
+    expect(h.runtime.health.worker?.detail).toContain('lacks')
+  })
+  it('keeps one ticket\'s stop failure when another ticket stops successfully', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    const two = await h.acceptedTicket(feishu('2', '@bot 修二'))
+    const failing = h.subagents.spawn(one.sessionId)
+    h.subagents.spawn(two.sessionId)
+    // Ticket one's interrupt fails; ticket two's stop succeeds. The successful stop must not clear one's health error.
+    const interrupt = h.subagents.service.interrupt.getMockImplementation()!
+    h.subagents.service.interrupt.mockImplementation((id: string) => {
+      if (id === failing) throw new Error('ONE_STOP_FAILED')
+      interrupt(id, { kind: 'user' })
+    })
+    try {
+      h.runtime.executor.resume()
+      await vi.waitFor(() => expect(h.runtime.health.worker?.state).toBe('error'), { timeout: 4000 })
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect(h.runtime.health.worker?.state).toBe('error')
+      expect(h.runtime.health.worker?.detail).toContain('ONE_STOP_FAILED')
+    } finally { h.subagents.service.interrupt.mockImplementation(interrupt) }
+  })
   it('interrupts the whole subagent subtree and kills the jobs those subagents own when its ticket stops', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
     const child = h.subagents.spawn(one.sessionId), grandchild = h.subagents.spawn(child)
@@ -645,7 +687,10 @@ describe('a worker whose work runs in the background', () => {
     await h.acceptedTicket(feishu('1', '@bot 修一'))
     const queued = await h.acceptedTicket(feishu('5', '@bot 修二'))
     expect(h.agents.has(queued.sessionId)).toBe(false)
+    // With no Agent for that worker Session, the stop must not even try to list its descendants.
+    const listed = h.subagents.service.listDescendants.mock.calls.length
     h.runtime.engine.stopTicket(queued.ticket.id); await h.runtime.idle()
+    expect(h.subagents.service.listDescendants.mock.calls.length).toBe(listed)
     await new Promise(resolve => setTimeout(resolve, 600))
     expect(h.runtime.health.worker?.state).not.toBe('error')
     // A kill that throws leaves the other jobs to be killed.

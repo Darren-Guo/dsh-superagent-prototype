@@ -117,11 +117,24 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
-async function transcript(host: ResourceHost, ticketId: string) {
-  const page = await host.context.sessionController.events({ address: { kind: 'session', sessionId: workerSessionId(ticketId) as SessionId },
-    maxMessages: 1000 }, new AbortController().signal)
-  return page.records.map(record => record.event as unknown as SessionEvent)
+const TRANSCRIPT_PAGE = 500
+const TRANSCRIPT_PAGES = 10
+/** Read a worker Session's transcript oldest first, page by page; `truncated` says more history remains than was read. */
+async function transcript(host: ResourceHost, ticketId: string): Promise<{ events: SessionEvent[]; truncated: boolean }> {
+  const address = { kind: 'session' as const, sessionId: workerSessionId(ticketId) as SessionId }
+  const events: SessionEvent[] = []
+  let beforeSeq: number | undefined
+  for (let page = 0; page < TRANSCRIPT_PAGES; page++) {
+    const result = await host.context.sessionController.events({ address, ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      maxMessages: TRANSCRIPT_PAGE }, new AbortController().signal)
+    events.unshift(...result.records.map(record => record.event as unknown as SessionEvent))
+    const first = result.records[0]?.event.seq
+    if (!result.hasMore || first === undefined || Number(first) === beforeSeq) return { events, truncated: page === TRANSCRIPT_PAGES - 1 }
+    beforeSeq = Number(first) - 1
+  }
+  return { events, truncated: true }
 }
+
 
 const ROUTES: readonly Route[] = [
   ['tickets', read => {
@@ -277,7 +290,7 @@ const ROUTES: readonly Route[] = [
       if (message === undefined) throw new Error('Unknown ticket input')
       body = message
     } else if (section === 'message' && part && /^\d+$/.test(part)) {
-      const event = (await transcript(host, id))[Number(part)]
+      const event = (await transcript(host, id)).events[Number(part)]
       const entry = event && transcriptEntry(event)
       if (!entry) throw new Error('Unknown transcript entry')
       body = JSON.stringify(entry)
@@ -289,12 +302,16 @@ const ROUTES: readonly Route[] = [
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
     else if (section === 'transcript') {
-      body = (await transcript(host, id)).flatMap((event, index) => {
+      const page = await transcript(host, id)
+      const lines = page.events.flatMap((event, index) => {
         const entry = transcriptEntry(event)
         const said = entry?.message.content.map(block => block.type === 'text' ? block.text : `[${block.type}]`).join(' ') ?? ''
         return entry ? [{ type: entry.type, preview: preview(said).slice(0, 80), chars: JSON.stringify(entry).length,
           read: `ticket/${id}/message/${index}` }] : []
-      }).reverse().map(event => JSON.stringify(event)).join('\n')
+      }).reverse().map(event => JSON.stringify(event))
+      // A long Session keeps its newest pages; say so instead of silently pretending this is the whole transcript.
+      if (page.truncated) lines.unshift(JSON.stringify({ type: 'truncated', preview: 'Older messages omitted', chars: 0, read: '' }))
+      body = lines.join('\n')
     } else throw new Error('Unknown context resource')
     return text(read, body)
   }],

@@ -5,6 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 
 /** What the Executor uses of DSH's job registry: the jobs a Session can see, their events, a wait for one and a kill. */
 interface Jobs {
@@ -13,12 +14,8 @@ interface Jobs {
   kill(id: string, caller: string, reason?: string): 'requested' | 'already-finished'
   readonly events: { subscribe(filter: { owner: string }, listener: (event: { type: string }) => void): () => void }
 }
-/** What the Executor uses of DSH's subagents: joining a worker's subagents that work, its subagents, and releasing them. */
-interface Subagents {
-  waitForTreeWork(root: Agent): Promise<boolean>
-  listDescendants(rootSessionId: string, signal?: AbortSignal): Promise<readonly { id: string }[]>
-  interrupt(targetSessionId: string, authority: { kind: 'user' }): void
-}
+/** What the Executor uses of DSH's subagents, bound to the real service type so a rename breaks the build. */
+type Subagents = Pick<SubagentRuntime, 'waitForTreeWork' | 'listDescendants' | 'interrupt'>
 /** How long a stop waits for a killed job to end, collecting its end so the worker is not woken to hear of it. */
 const KILL_WAIT_MS = 10_000
 /** How long a release of subagents may take; it can hold up a shutdown, so DSH's own callers bound it too. */
@@ -45,6 +42,14 @@ const subagentsOf = (ctx: Context): Subagents | undefined => {
 /** What the subagent service is missing, for a startup health problem; undefined when it is present and complete. */
 export function subagentsProblem(ctx: Context): string | undefined {
   try { subagentsOf(ctx); return undefined } catch (error) { return errorDetail(error) }
+}
+/** Whether an error is the unsupported-DSH error, directly or inside an AggregateError or cause chain. */
+export function isUnsupportedDsh(error: unknown, depth = 0): boolean {
+  if (error instanceof UnsupportedDshError) return true
+  if (depth > 3) return false
+  if (error instanceof AggregateError) return error.errors.some(item => isUnsupportedDsh(item, depth + 1))
+  const cause = (error as { cause?: unknown } | undefined)?.cause
+  return cause !== undefined && isUnsupportedDsh(cause, depth + 1)
 }
 const running = (status: string) => status === 'running' || status === 'stopping'
 /** The jobs the Session owns that run, but those in `except`, such as the ones left to a person. */
@@ -145,11 +150,8 @@ export async function killJobs(ctx: Context, sessionId: string, reason: string, 
   const failures: unknown[] = []
   // The waits start before the kills, so each end counts as collected.
   const collected = live.map(job => jobs!.wait(job.id, KILL_WAIT_MS, sessionId).catch(() => undefined))
-  for (const job of live) try {
-    // DSH reports a job that ended before the kill as its return value, not as an exception.
-    if (jobs!.kill(job.id, sessionId, reason) === 'already-finished') continue
-  } catch (error) {
-    // A removed job's kill rejects; re-read ownership so finished work is not a failure to stop it.
+  for (const job of live) try { jobs!.kill(job.id, sessionId, reason) } catch (error) {
+    // A removed job's kill rejects; finished work that DSH reports as already-finished never reaches here.
     if (owned(jobs!, sessionId, except).some(item => item.id === job.id)) failures.push(error)
   }
   await Promise.all(collected)
@@ -184,22 +186,24 @@ export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = fals
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), DRAIN_LIMIT_MS)
   timer.unref?.()
-  let listed: readonly { id: string }[]
+  let listed: readonly { id: string }[] = []
+  let timedOut = false
   try {
-    const reading = subagents.listDescendants(agent.id, controller.signal).catch(error => {
+    const reading = subagents.listDescendants(agent.id as SessionId, controller.signal).catch(error => {
       if (controller.signal.aborted) return [] as readonly { id: string }[]
       throw error
     })
     const page = await until(reading, undefined, DRAIN_LIMIT_MS)
-    // A listing that outlives the stop bounds is abandoned; the stop itself still ends.
-    if (page === false) return
-    listed = page
+    // A listing that outlives the stop bounds still stops what the worker and its known descendants run: the timeout
+    // does not skip the stop, only the descendants the listing did not return.
+    if (page === false) timedOut = true
+    else listed = page
   } finally { clearTimeout(timer); controller.abort() }
   const live = listed.filter(child => ctx.agents.get(child.id as SessionId))
-  if (!live.length) return
+  if (!live.length && !timedOut) return
   try {
     // Interrupt each live subagent's turn; this stops its turn without closing the worker's Session to later subagents.
-    for (const child of live) subagents.interrupt(child.id, { kind: 'user' })
+    for (const child of live) subagents.interrupt(child.id as SessionId, { kind: 'user' })
     // Interrupting leaves the child's own shell jobs running: kill them by the child Session id, then wait for the tree.
     const failures: unknown[] = []
     for (const child of live) await killJobs(ctx, child.id, reason).catch((error: unknown) => { failures.push(error) })

@@ -17,7 +17,7 @@ import type { Sessions } from '../app/sessions.ts'
 import { WorktreeNameSchema } from '../app/assessment.ts'
 import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
-import { UnsupportedDshError, cancelled, collectJob, errorDetail, killJobs, runningJobs, stopBackground, stopSubagents, subagentsProblem, until,
+import { cancelled, collectJob, errorDetail, isUnsupportedDsh, killJobs, runningJobs, stopBackground, stopSubagents, subagentsProblem, until,
   untilQuiet } from './background.ts'
 
 const now = (): string => new Date().toISOString()
@@ -223,8 +223,10 @@ export class DshExecutor implements Executor {
   private readonly left = new Map<string, { jobs: Set<string>; collect: AbortController }>()
   /** When a person's message typed into a worker's Session last started a turn, by ticket. */
   private readonly personal = new Map<string, string>()
-  /** Whether the worker health error is a stop failure, which only a successful stop may clear. */
-  private stopFailure = false
+  /** Tickets whose stop failed and whose health error a later success of another ticket must not clear. */
+  private readonly stopFailures = new Set<string>()
+  /** Whether the host's subagent service cannot run this build; that health error is never cleared by ordinary work. */
+  private unsupportedHost = false
   /** The timers of workers that go on after a passing failure, which dispose clears. */
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
@@ -238,7 +240,10 @@ export class DshExecutor implements Executor {
     host.effects.handle('delivery', payload => this.deliverQueued(payload.ticketId), { limit: () => host.paused() ? 0 : 4, quiet: true })
     // A DSH whose subagent service lacks the methods this build needs would otherwise fail at the first ticket end only.
     const subagents = subagentsProblem(host.context)
-    if (subagents) host.health.set({ state: 'error', detail: subagents, at: now() })
+    if (subagents) {
+      this.unsupportedHost = true
+      host.health.set({ state: 'error', detail: subagents, at: now() })
+    }
   }
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
@@ -380,9 +385,8 @@ export class DshExecutor implements Executor {
     const stop = async (): Promise<void> => {
       try {
         await attempt()
-        // A successful stop proves the background work of this ticket is stopped; clear a stop error it left.
-        this.stopFailure = false
-        if (this.host.health.get()?.state === 'error') this.host.health.set({ state: 'ready', detail: 'Worker events are handled', at: now() })
+        // A successful stop proves the background work of this ticket is stopped; clear its own stop error.
+        this.clearStopFailure(ticketId)
         return
       } catch (error) {
         console.error(`[dsh-superagent] stopping the background work of ${ticketId} failed: ${errorDetail(error)}; retrying once`)
@@ -390,16 +394,17 @@ export class DshExecutor implements Executor {
         try { await attempt() } catch (retry: unknown) {
           const detail = errorDetail(retry)
           const ticket = this.host.store.tickets.get(ticketId)
-          // A host that cannot run this build must stay visible, even after a ticket ends.
-          if (retry instanceof UnsupportedDshError) throw retry
-          // A ticket that already ended needs no worker slot back: keep the readable cause in the log rather than a permanent problem.
+          // A host that cannot run this build must stay visible, even after a ticket ends; the error may be wrapped.
+          if (isUnsupportedDsh(retry)) throw retry
+          // A ticket that already ended needs no worker slot back: show the cause once, then return health to ready
+          // unless another ticket's stop or the host itself still needs the error.
           if (!ticket || !liveTicket(ticket)) {
             console.error(`[dsh-superagent] stopping the background work of ${ticketId} failed again after it ended: ${detail}`)
-            this.stopFailure = false
-            if (this.host.health.get()?.state === 'error') this.host.health.set({ state: 'ready', detail: 'Worker events are handled', at: now() })
+            this.host.health.set({ state: 'error', detail, at: now() })
+            this.clearStopFailure(ticketId)
             return
           }
-          this.stopFailure = true
+          this.stopFailures.add(ticketId)
           throw retry
         }
       }
@@ -572,7 +577,7 @@ export class DshExecutor implements Executor {
   /** Runs background worker event handling and updates the `worker` health entry on failure or recovery. */
   private background(work: Promise<void>, clearOnSuccess = true): Promise<void> {
     const { health } = this.host
-    return work.then(() => { if (clearOnSuccess && !this.stopFailure && health.get()?.state === 'error') health.set({ state: 'ready', detail: 'Worker events are handled', at: now() }) },
+    return work.then(() => { if (clearOnSuccess && !this.unsupportedHost && this.stopFailures.size === 0 && health.get()?.state === 'error') health.set({ state: 'ready', detail: 'Worker events are handled', at: now() }) },
       (error: unknown) => {
         // Keep the cause chain and the inner errors of an aggregate: the outer name alone says nothing actionable.
         const detail = errorDetail(error)
@@ -580,6 +585,14 @@ export class DshExecutor implements Executor {
         health.set({ state: 'error', detail, at: now() })
       })
   }
+  /** Drop one ticket's stop failure; the worker health returns to ready once no ticket and no host capability lacks one. */
+  private clearStopFailure(ticketId: string): void {
+    this.stopFailures.delete(ticketId)
+    if (this.stopFailures.size === 0 && !this.unsupportedHost && this.host.health.get()?.state === 'error') {
+      this.host.health.set({ state: 'ready', detail: 'Worker events are handled', at: now() })
+    }
+  }
+
   /**
    * Checks whether `error` is a transient failure with retry attempts remaining under `key`, mutating `this.transient`:
    * increments the attempt counter and returns `true` when retrying, or deletes `key` from `this.transient` and returns `false` when non-transient or out of tries.

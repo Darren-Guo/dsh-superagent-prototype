@@ -151,6 +151,8 @@ export interface StartOptions {
   answers?: Record<string, string>
   /** Reuse this state directory (a restart); when omitted the host creates and later removes a temporary one. */
   directory?: string
+  /** Replace the DSH subagent service with one missing the methods dsh-superagent needs, as an older host would. */
+  legacySubagents?: boolean
 }
 export async function startRuntime(seed?: (store: Store) => void, options: StartOptions = {}) {
   const directory = options.directory ?? mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
@@ -261,7 +263,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: Start
   const subagents = subagentRuntime(agents)
   const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value) }, sessionController: controller,
     sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
-    jobs: jobs.service, subagents: subagents.service }
+    jobs: jobs.service,
+    subagents: options.legacySubagents ? { listDescendants: async () => [] } : subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT, BOT]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })

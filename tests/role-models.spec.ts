@@ -18,9 +18,11 @@ async function fixture() {
   // DSH's AgentModel-owned projection: a recorded request header is the last used choice, a selection waits as the next one.
   const state: { lastUsed: ModelSelection | null; pending: ModelSelection | null } = { lastUsed: null, pending: null }
   const model = new AgentModel(() => state, session, { provider: 'host', model: 'default', reasoningEffort: ReasoningEffortId('high') })
-  // The request pipeline starts from the AgentModel choice, as DSH's step preparation does, then runs our listener.
-  const request = () => agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal },
-    async () => model.current() ?? { provider: 'seed', model: 'seed' })
+  // DSH's loop captures the AgentModel choice when a step starts; the request baseline is that captured selection.
+  const start = () => model.current()
+  const request = (captured: Readonly<ModelSelection> | undefined = start()) =>
+    agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal },
+      async () => captured ?? { provider: 'seed', model: 'seed' })
   const record = (kind: 'header' | 'selection', selection: ModelSelection) => {
     if (kind === 'header') {
       session.append('request/header', { header: { config: selection }, reason: 'initial' }); state.lastUsed = selection
@@ -29,30 +31,33 @@ async function fixture() {
     }
     ctx.emit('session/event', session, session.snapshotEvents().at(-1)!)
   }
-  return { ctx, agent, model, request, record, resolve, flush }
+  return { ctx, agent, model, start, request, record, resolve, flush }
 }
 it('keeps prompt variables and initial routing on the role model without saving the host default', async () => {
-  const { ctx, agent, request, record } = await fixture()
+  const { ctx, agent, request, record, flush } = await fixture()
   await initializeRoleModel(ctx, agent, { provider: 'worker-provider', model: 'worker-model' })
   const selected = { provider: 'worker-provider', model: 'worker-model' }
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(true)
   await ctx.systemPrompt.assemble()
   expect((await ctx.systemPrompt.assemble()).variables).toMatchObject(selected)
   expect(await request()).toEqual(selected)
+  expect(flush).toHaveBeenCalledOnce()
   // Once a request header or a selection is recorded, the listener stops overriding later steps.
   record('header', selected)
   await ctx.systemPrompt.assemble()
   expect(await request()).toEqual(selected)
 })
-it('lets a later explicit selection win without changing the in-flight assembled step', async () => {
-  const { ctx, agent, request, record } = await fixture()
+it('keeps an in-flight step on the role model while the next step takes a later manual selection', async () => {
+  const { ctx, agent, start, request, record } = await fixture()
   await initializeRoleModel(ctx, agent, { provider: 'worker', model: 'one' })
   await ctx.systemPrompt.assemble()
-  expect(await request()).toEqual({ provider: 'worker', model: 'one' })
+  const inFlight = start()
+  expect(await request(inFlight)).toEqual({ provider: 'worker', model: 'one' })
   const manual = { provider: 'manual', model: 'two', reasoningEffort: ReasoningEffortId('low') }
   record('selection', manual)
-  // The in-flight step keeps what its assembly captured; the next request sees the manual selection.
-  expect(await request()).toEqual(manual)
+  // The next step starts after the manual selection and takes it.
+  expect(start()).toEqual(manual)
+  expect(await request(start())).toEqual(manual)
   await ctx.systemPrompt.assemble()
   expect(await request()).toEqual(manual)
 })

@@ -50,8 +50,9 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   // The Deployment page's main problem is setup's own failure; a refused registration is only a hint here.
   const problem = setup.deploymentProblem
   // A Host document that refuses writes is read-only; `unavailable` indicates `dsh-superagent` is still starting.
-  const readOnlyHint = !form ? t('deploymentNoForms') : snapshot !== undefined && !snapshot.writable ? t('deploymentReadOnly')
-    : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
+  const readOnlyHint = !form ? t('deploymentNoForms') : snapshot?.status === 'loading' ? t('loading')
+    : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
+    : snapshot !== undefined && !snapshot.writable ? t('deploymentReadOnly')
     : !editable ? t('deploymentReadOnly') : undefined
   const limit = (key: typeof MACHINE_LIMITS[number], label: string) => <Field label={label}>
     <Input type="number" min={LIMITS[key].min} max={LIMITS[key].max} step={1} value={draft.value[key]} disabled={!editable}

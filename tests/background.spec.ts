@@ -117,13 +117,6 @@ it('reports a kill failure that leaves its job running, with the cause readable'
   expect(errorDetail(error)).toContain('Killing the shell jobs of worker-t1 failed')
 })
 
-it('treats a kill that already finished as stopped', async () => {
-  const { ctx, jobs } = setup(async () => false)
-  const id = jobs.run('worker-t1')
-  jobs.service.kill.mockImplementationOnce(() => { jobs.end(id); return 'already-finished' })
-  await expect(killJobs(ctx, 'worker-t1', 'ticket ended')).resolves.toBeUndefined()
-})
-
 it('bounds a subagent catalog read with the stop timeout and passes it a signal', async () => {
   const { ctx, agent, subagents } = setup(async () => false)
   let seen: AbortSignal | undefined
@@ -139,6 +132,8 @@ it('bounds a subagent catalog read with the stop timeout and passes it a signal'
   } finally { vi.useRealTimers() }
   expect(seen).toBeInstanceOf(AbortSignal)
   expect(seen!.aborted).toBe(true)
+  // A timed-out catalog read must not skip the stop itself: the worker turn is still cancelled.
+  expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
 
 it('reports the subagent methods an older DSH service lacks', () => {

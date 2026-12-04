@@ -17,7 +17,7 @@ import type { Sessions } from '../app/sessions.ts'
 import { WorktreeNameSchema } from '../app/assessment.ts'
 import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
-import { cancelled, collectJob, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
+import { cancelled, collectJob, errorDetail, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
 
 const now = (): string => new Date().toISOString()
 /** Returns the worker session ID (`worker-<ticketId>`) for a ticket. */
@@ -368,9 +368,27 @@ export class DshExecutor implements Executor {
       this.left.get(ticket.id)?.collect.abort(); this.left.delete(ticket.id); this.personal.delete(ticket.id)
     })
   }
-  /** Stop what a ticket's worker runs in the background (see `stopBackground`). */
+  /** Stop what a ticket's worker runs in the background (see `stopBackground`); a stop racing the end of its work is retried once. */
   private stopWork(ticketId: string, reason: string, keepInbox = false): void {
-    this.track(ticketId, stopBackground(this.host.context, workerSessionId(ticketId), reason, keepInbox))
+    const attempt = () => stopBackground(this.host.context, workerSessionId(ticketId), reason, keepInbox)
+    const stop = async (): Promise<void> => {
+      try { await attempt() } catch (error) {
+        console.error(`[dsh-superagent] stopping the background work of ${ticketId} failed: ${errorDetail(error)}; retrying once`)
+        await new Promise(resolve => setTimeout(resolve, 250))
+        try { await attempt() } catch (retry: unknown) {
+          const detail = errorDetail(retry)
+          const ticket = this.host.store.tickets.get(ticketId)
+          // A ticket that already ended needs no worker slot back: keep the readable cause in the log rather than a permanent problem.
+          if (!ticket || !liveTicket(ticket)) {
+            console.error(`[dsh-superagent] stopping the background work of ${ticketId} failed again after it ended: ${detail}`)
+            if (this.host.health.get()?.state === 'error') this.host.health.set({ state: 'ready', detail: 'Worker events are handled', at: now() })
+            return
+          }
+          throw retry
+        }
+      }
+    }
+    this.track(ticketId, stop())
   }
   /** A stop of a ticket's background work, which a launch or a delivery of the ticket waits for while it runs. */
   private track(ticketId: string, stop: Promise<void>): void {
@@ -539,7 +557,12 @@ export class DshExecutor implements Executor {
   private background(work: Promise<void>): Promise<void> {
     const { health } = this.host
     return work.then(() => { if (health.get()?.state === 'error') health.set({ state: 'ready', detail: 'Worker events are handled', at: now() }) },
-      (error: unknown) => { health.set({ state: 'error', detail: String(error), at: now() }) })
+      (error: unknown) => {
+        // Keep the cause chain and the inner errors of an aggregate: the outer name alone says nothing actionable.
+        const detail = errorDetail(error)
+        console.error(`[dsh-superagent] background worker work failed: ${detail}`)
+        health.set({ state: 'error', detail, at: now() })
+      })
   }
   /**
    * Checks whether `error` is a transient failure with retry attempts remaining under `key`, mutating `this.transient`:

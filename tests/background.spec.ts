@@ -2,17 +2,23 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { expect, it, vi } from 'vitest'
-import { stopSubagents, untilQuiet } from '../src/executor/background.ts'
+import { errorDetail, killJobs, stopBackground, stopSubagents, untilQuiet } from '../src/executor/background.ts'
 import { jobRegistry } from './fixtures/host.ts'
 
-/** A context with DSH's job registry and subagents, and an idle worker agent with one live subagent, `child-1`. */
-function setup(waitForChildren: (agent: Agent) => Promise<boolean>, drainChildren: () => Promise<void> = async () => {}) {
+/**
+ * A context with DSH's job registry and subagents, and an idle worker agent with one live subagent, `child-1`. The fake
+ * subagent service has DSH's real shape: `waitForTreeWork`, `listDescendants` and `interrupt`. With `childLive: false` the
+ * catalog still lists it but its Agent has ended, as after a subagent finished between the list and the release.
+ */
+function setup(waitForTreeWork: (agent: Agent) => Promise<boolean>, interrupt: (id: string, authority: { kind: 'user' }) => void = () => {},
+  childLive = true) {
   const jobs = jobRegistry()
   const agent = { id: 'worker-t1', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
     Agent & { status: string; cancel: ReturnType<typeof vi.fn> }
-  const subagents = { waitForChildren: vi.fn(waitForChildren), listChildren: async () => [{ id: 'child-1' }], drainChildren: vi.fn(drainChildren) }
+  const subagents = { waitForTreeWork: vi.fn(waitForTreeWork), listDescendants: vi.fn(async () => [{ id: 'child-1' }]),
+    interrupt: vi.fn(interrupt) }
   const services: Record<string, unknown> = { jobs: jobs.service, subagents }
-  const ctx = { get: (name: string) => services[name], agents: { get: () => agent } } as unknown as Context
+  const ctx = { get: (name: string) => services[name], agents: { get: (id: string) => childLive || id !== 'child-1' ? agent : undefined } } as unknown as Context
   return { ctx, agent, jobs, subagents }
 }
 
@@ -59,11 +65,11 @@ it('joins a worker\'s subagents once for the looks that wait on them, as DSH can
     stop.abort()
     expect(await quiet).toBe(false)
   }
-  expect(subagents.waitForChildren).toHaveBeenCalledTimes(1)
+  expect(subagents.waitForTreeWork).toHaveBeenCalledTimes(1)
 })
 
-it('gives up a release of subagents that does not end within 10 seconds, and cancels the turn their ends woke', async () => {
-  const { ctx, agent } = setup(async () => false, () => new Promise(() => {}))
+it('interrupts the live subagents, gives up after 10 seconds, and cancels the turn their ends woke', async () => {
+  const { ctx, agent, subagents } = setup(() => new Promise(() => {}))
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     let stopped = false
@@ -73,5 +79,40 @@ it('gives up a release of subagents that does not end within 10 seconds, and can
     await vi.advanceTimersByTimeAsync(1)
     await stopping
   } finally { vi.useRealTimers() }
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-1', { kind: 'user' })
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+})
+
+it('treats a subagent that ended before the release as stopped, without interrupting it', async () => {
+  const { ctx, agent, subagents } = setup(async () => false, () => {}, false)
+  await expect(stopSubagents(ctx, agent)).resolves.toBeUndefined()
+  expect(subagents.interrupt).not.toHaveBeenCalled()
+})
+
+it('keeps the inner cause of a subagent release failure readable', async () => {
+  const { ctx, agent, subagents } = setup(async () => { throw new Error('ACTIVATION_TEARDOWN_FAILED') })
+  const error = await stopBackground(ctx, 'worker-t1', 'ticket ended').catch((failure: unknown) => failure)
+  expect(error).toBeInstanceOf(AggregateError)
+  expect(errorDetail(error)).toContain('ACTIVATION_TEARDOWN_FAILED')
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-1', { kind: 'user' })
+})
+
+it('treats a job that ended between the list and the kill as stopped', async () => {
+  const { ctx, jobs } = setup(async () => false)
+  const id = jobs.run('worker-t1')
+  jobs.service.kill.mockImplementationOnce(() => { jobs.end(id); throw new Error('job is no longer running') })
+  await expect(killJobs(ctx, 'worker-t1', 'ticket ended')).resolves.toBeUndefined()
+})
+
+it('reports a kill failure that leaves its job running, with the cause readable', async () => {
+  const { ctx, jobs } = setup(async () => false)
+  const id = jobs.run('worker-t1')
+  jobs.service.kill.mockImplementationOnce(() => { throw new Error('No such process') })
+  const stopping = killJobs(ctx, 'worker-t1', 'ticket ended').catch((failure: unknown) => failure)
+  // The failure is recorded synchronously; ending the job releases the collecting wait the kill could not end.
+  jobs.end(id)
+  const error = await stopping
+  expect(error).toBeInstanceOf(AggregateError)
+  expect(errorDetail(error)).toContain('No such process')
+  expect(errorDetail(error)).toContain('Killing the shell jobs of worker-t1 failed')
 })

@@ -689,8 +689,12 @@ describe('a worker whose work runs in the background', () => {
     expect(h.agents.has(queued.sessionId)).toBe(false)
     // With no Agent for that worker Session, the stop must not even try to list its descendants.
     const listed = h.subagents.service.listDescendants.mock.calls.length
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     h.runtime.engine.stopTicket(queued.ticket.id); await h.runtime.idle()
     expect(h.subagents.service.listDescendants.mock.calls.length).toBe(listed)
+    // Removing the agent guard makes stopSubagents read `agent.id` of undefined; that TypeError is logged.
+    expect(errors.mock.calls.some(call => String(call[0]).includes('TypeError'))).toBe(false)
+    errors.mockRestore()
     await new Promise(resolve => setTimeout(resolve, 600))
     expect(h.runtime.health.worker?.state).not.toBe('error')
     // A kill that throws leaves the other jobs to be killed.

@@ -120,7 +120,7 @@ const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trig
 const TRANSCRIPT_PAGE = 500
 const TRANSCRIPT_PAGES = 10
 /** Read a worker Session's transcript oldest first, page by page; `truncated` says more history remains than was read. */
-async function transcript(host: ResourceHost, ticketId: string): Promise<{ events: SessionEvent[]; truncated: boolean }> {
+export async function transcript(host: ResourceHost, ticketId: string): Promise<{ events: SessionEvent[]; truncated: boolean }> {
   const address = { kind: 'session' as const, sessionId: workerSessionId(ticketId) as SessionId }
   const events: SessionEvent[] = []
   let beforeSeq: number | undefined
@@ -129,8 +129,10 @@ async function transcript(host: ResourceHost, ticketId: string): Promise<{ event
       maxMessages: TRANSCRIPT_PAGE }, new AbortController().signal)
     events.unshift(...result.records.map(record => record.event as unknown as SessionEvent))
     const first = result.records[0]?.event.seq
-    if (!result.hasMore || first === undefined || Number(first) === beforeSeq) return { events, truncated: page === TRANSCRIPT_PAGES - 1 }
-    beforeSeq = Number(first) - 1
+    // DSH's beforeSeq is the exclusive upper offset of the older page: the page's oldest seq is not repeated in it.
+    if (!result.hasMore) return { events, truncated: false }
+    if (first === undefined || (beforeSeq !== undefined && Number(first) >= beforeSeq)) return { events, truncated: true }
+    beforeSeq = Number(first)
   }
   return { events, truncated: true }
 }

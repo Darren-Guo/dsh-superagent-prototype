@@ -355,28 +355,34 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
 })
 
-it('reads a long transcript page by page and marks history it did not read', async () => {
-  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
-  const event = (seq: number, text: string) => ({ type: 'event', event: { type: 'assistant/message', seq, time: 0,
-    data: { message: { role: 'assistant', content: [{ type: 'text', text }] } } } })
-  vi.mocked(h.controller.events).mockImplementation((async (request: { beforeSeq?: number }) => request.beforeSeq === undefined
-    ? { records: [event(3, 'Newest message.')], hasMore: true, cursor: 3 }
-    : { records: [event(1, 'Oldest message.')], hasMore: false, cursor: 1 }) as never)
-  const transcript = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text
-  const lines = transcript.split('\n').map(line => JSON.parse(line) as { type: string; preview: string; read: string })
-  // Newest first, with read indices that still address the same message through ticket/<id>/message/<n>.
-  expect(lines.map(line => line.preview)).toEqual(['Newest message.', 'Oldest message.'])
-  expect(lines.map(line => line.read)).toEqual([`ticket/${ticket.id}/message/1`, `ticket/${ticket.id}/message/0`])
-  expect(lines.some(line => line.type === 'truncated')).toBe(false)
-  // When more than the page budget remains, the first line says so instead of silently dropping older messages.
-  vi.mocked(h.controller.events).mockImplementation((async (request: { beforeSeq?: number }) => {
-    const seq = request.beforeSeq === undefined ? 100 : request.beforeSeq - 1
-    return { records: [event(seq, `Message ${seq}.`)], hasMore: true, cursor: seq }
-  }) as never)
-  const truncated = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text.split('\n').map(line => JSON.parse(line) as { type: string })
-  expect(truncated[0]!.type).toBe('truncated')
-  expect(await h.runTool(sessionId, 'orchestrator_read', { resource: `ticket/${ticket.id}/message/0` })).toBeDefined()
+it('pages a long transcript with DSH paginate without dropping boundary events', async () => {
+  const { entryFor, paginate } = await import('@deepseek-ai/dsh-api-session-controller/src/history.ts')
+  const { transcript } = await import('../src/app/resources.ts')
+  type Event = Parameters<typeof paginate>[0][number]
+  const eventsOf = (count: number): Event[] => Array.from({ length: count }, (_, seq) => ({ type: 'assistant/message', seq, time: 0, surfaceOp: 'append',
+    data: { message: { role: 'assistant', content: [{ type: 'text', text: `Message ${seq}.` }] } } })) as unknown as Event[]
+  const readAll = async (events: Event[]) => {
+    const controller = { events: async (request: { beforeSeq?: number; maxMessages?: number }) => {
+      const page = paginate(events, request.beforeSeq as Parameters<typeof paginate>[1], request.maxMessages ?? 50,
+        (events.length - 1) as Parameters<typeof paginate>[3])
+      return { records: page.events.map(entryFor), hasMore: page.hasMore, cursor: events.length - 1 }
+    } }
+    const host = { context: { sessionController: controller } } as never
+    return transcript(host, 'ticket-1')
+  }
+  for (const count of [600, 5000]) {
+    const { events, truncated } = await readAll(eventsOf(count))
+    expect(events).toHaveLength(count)
+    expect(events.map(event => event.seq)).toEqual(Array.from({ length: count }, (_, seq) => seq))
+    expect(truncated).toBe(false)
+  }
+  // One page budget short: the oldest events are genuinely omitted, and that is the only case marked truncated.
+  const beyond = await readAll(eventsOf(6000))
+  expect(beyond.truncated).toBe(true)
+  expect(beyond.events.length).toBeGreaterThan(0)
+  expect(beyond.events.length).toBeLessThan(6000)
 })
+
 
 it('reads a trigger once with the message it replies to and the messages around it on its thread, without the CI runs', async () => {
   const at = (minute: number) => `2026-10-06T00:0${minute}:00.000Z`

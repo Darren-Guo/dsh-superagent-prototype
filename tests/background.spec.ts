@@ -126,13 +126,17 @@ it('bounds a subagent catalog read with the stop timeout and passes it a signal'
   }) as never)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
-    const stopping = stopSubagents(ctx, agent)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stopping = stopSubagents(ctx, agent).then(() => undefined, (failure: unknown) => failure)
     await vi.advanceTimersByTimeAsync(10_000)
-    await expect(stopping).resolves.toBeUndefined()
+    // The stop itself still ran, and the abandoned listing is reported as a failure, not a success.
+    const error = await stopping
+    expect(errorDetail(error)).toContain('timed out')
+    expect(errors.mock.calls.some(call => String(call[0]).includes('did not return within'))).toBe(true)
+    errors.mockRestore()
   } finally { vi.useRealTimers() }
   expect(seen).toBeInstanceOf(AbortSignal)
   expect(seen!.aborted).toBe(true)
-  // A timed-out catalog read must not skip the stop itself: the worker turn is still cancelled.
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
 

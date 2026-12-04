@@ -195,9 +195,11 @@ export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = fals
     })
     const page = await until(reading, undefined, DRAIN_LIMIT_MS)
     // A listing that outlives the stop bounds still stops what the worker and its known descendants run: the timeout
-    // does not skip the stop, only the descendants the listing did not return.
-    if (page === false) timedOut = true
-    else listed = page
+    // does not skip the stop, only the descendants the listing did not return. The partial stop is reported below.
+    if (page === false) {
+      timedOut = true
+      console.error(`[dsh-superagent] the subagent catalog of ${agent.id} did not return within ${DRAIN_LIMIT_MS} ms; stopping the worker turn and the known descendants only`)
+    } else listed = page
   } finally { clearTimeout(timer); controller.abort() }
   const live = listed.filter(child => ctx.agents.get(child.id as SessionId))
   if (!live.length && !timedOut) return
@@ -208,6 +210,7 @@ export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = fals
     const failures: unknown[] = []
     for (const child of live) await killJobs(ctx, child.id, reason).catch((error: unknown) => { failures.push(error) })
     await until(subagents.waitForTreeWork(agent), undefined, DRAIN_LIMIT_MS)
+    if (timedOut) failures.push(new Error(`The subagent catalog read for ${agent.id} timed out; descendants not listed may still run`))
     if (failures.length) throw new AggregateError(failures, `Stopping the shell jobs of the subagents of ${agent.id} failed`)
   }
   finally {

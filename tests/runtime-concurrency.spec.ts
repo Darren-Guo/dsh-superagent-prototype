@@ -305,17 +305,50 @@ describe('a worker whose work runs in the background', () => {
     // Its Session still admits subagents, as when the ticket resumes.
     expect(() => h.subagents.spawn(one.sessionId)).not.toThrow()
   })
+  it('interrupts the whole subagent subtree and kills the jobs those subagents own when its ticket stops', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    const child = h.subagents.spawn(one.sessionId), grandchild = h.subagents.spawn(child)
+    const childJob = h.jobs.run(child)
+    h.runtime.engine.stopTicket(one.ticket.id)
+    await vi.waitFor(() => expect(h.subagents.service.interrupt).toHaveBeenCalledWith(child, { kind: 'user' }))
+    await vi.waitFor(() => expect(h.subagents.service.interrupt).toHaveBeenCalledWith(grandchild, { kind: 'user' }))
+    // interrupt keeps the child Sessions; their own shell jobs are stopped by their Session ids.
+    await vi.waitFor(() => expect(h.jobs.service.kill).toHaveBeenCalledWith(childJob, child, expect.any(String)))
+    expect(h.subagents.live(child)).toBe(true)
+    expect(h.subagents.live(grandchild)).toBe(true)
+  })
+  it('logs a stop that fails twice after the ticket ended, and returns the worker health to ready', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    h.subagents.spawn(one.sessionId)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fail = vi.fn(() => { throw new Error('ACTIVATION_TEARDOWN_FAILED') })
+    h.subagents.service.interrupt.mockImplementation(fail)
+    h.runtime.engine.stopTicket(one.ticket.id)
+    await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(2), { timeout: 3000 })
+    await vi.waitFor(() => expect(h.runtime.health.worker?.state).not.toBe('error'))
+    expect(errors.mock.calls.some(call => String(call[0]).includes('ACTIVATION_TEARDOWN_FAILED'))).toBe(true)
+  })
+  it('keeps a readable worker health error when two stops fail while the ticket is live', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    h.subagents.spawn(one.sessionId)
+    const fail = vi.fn(() => { throw new Error('ACTIVATION_TEARDOWN_FAILED') })
+    h.subagents.service.interrupt.mockImplementation(fail)
+    h.runtime.executor.resume()
+    await vi.waitFor(() => expect(h.runtime.health.worker?.state).toBe('error'), { timeout: 4000 })
+    expect(h.runtime.health.worker?.detail).toContain('ACTIVATION_TEARDOWN_FAILED')
+  })
   it('reports waiting for the Assignment that replaced one whose idle still waited for its subagents', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
     const ticket = () => h.runtime.store.tickets.get(one.ticket.id)!
     // The first Assignment's turn ends while a subagent of it works.
     const child = h.subagents.spawn(one.sessionId)
     idle(one.sessionId); await h.runtime.idle()
-    // Delivering a person's message fails, and a person retries: the subagent is released, and a second Assignment starts.
+    // Delivering a person's message fails, and a person retries: the subagent's turn is interrupted but it stays parked,
+    // and a second Assignment starts.
     h.runtime.engine.deliveryFailed(one.ticket.id, latestAssignment(ticket())!.id, 'Session busy')
     h.runtime.engine.retryTicket(one.ticket.id); await h.runtime.idle()
     await vi.waitFor(() => expect(latestAssignment(ticket())).toMatchObject({ state: 'running' }))
-    expect(h.subagents.live(child)).toBe(false)
+    expect(h.subagents.live(child)).toBe(true)
     // The second Assignment's turn ends: it is reported waiting.
     idle(one.sessionId)
     await vi.waitFor(() => expect(latestAssignment(ticket())?.report?.state).toBe('waiting'))
@@ -332,8 +365,8 @@ describe('a worker whose work runs in the background', () => {
     await h.runTool(one.sessionId, 'orchestrator_report', report); await h.runtime.idle()
     const relayed = h.relays(h.runtime.masterId).length
     idle(one.sessionId); await h.runtime.idle()
-    // The subagent stops, and the turn its end woke is cancelled; the job's end is collected.
-    await vi.waitFor(() => expect(h.subagents.live(child)).toBe(false))
+    // The subagent's turn is interrupted but its session stays parked; the job's end is collected.
+    await vi.waitFor(() => expect(h.subagents.live(child)).toBe(true))
     await vi.waitFor(() => expect(h.agents.get(one.sessionId)!.status).toBe('idle'))
     expect(h.jobs.service.wait).toHaveBeenCalledWith(job, expect.any(Number), one.sessionId, expect.anything())
     expect(h.runtime.executor.activeCount()).toBe(0)
@@ -576,7 +609,8 @@ describe('a worker whose work runs in the background', () => {
     const job = h.jobs.run(one.sessionId), child = h.subagents.spawn(one.sessionId)
     await h.stop()
     expect(h.jobs.service.kill).toHaveBeenCalledWith(job, one.sessionId, expect.any(String))
-    expect(h.subagents.live(child)).toBe(false)
+    // Interrupt keeps the subagent's Session for a later Assignment; only its turn and jobs stop.
+    expect(h.subagents.live(child)).toBe(true)
   })
   it('cancels no worker for a subagent that ended before, and cancels the turn a release woke also when the release fails', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
@@ -611,14 +645,8 @@ describe('a worker whose work runs in the background', () => {
     await h.acceptedTicket(feishu('1', '@bot 修一'))
     const queued = await h.acceptedTicket(feishu('5', '@bot 修二'))
     expect(h.agents.has(queued.sessionId)).toBe(false)
-    // DSH cannot list the children of a Session that does not exist.
-    const list = h.subagents.service.listDescendants.getMockImplementation()!
-    h.subagents.service.listDescendants.mockImplementation(async (id: string) => {
-      if (id === queued.sessionId) throw new Error('SESSION_QUERY_SESSION_NOT_FOUND')
-      return list(id)
-    })
     h.runtime.engine.stopTicket(queued.ticket.id); await h.runtime.idle()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await new Promise(resolve => setTimeout(resolve, 600))
     expect(h.runtime.health.worker?.state).not.toBe('error')
     // A kill that throws leaves the other jobs to be killed.
     const one = h.runtime.store.tickets.list().find(ticket => ticket.id !== queued.ticket.id)!

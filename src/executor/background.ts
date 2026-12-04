@@ -10,7 +10,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 interface Jobs {
   list(caller: string): readonly { id: string; owner?: string; status: string; label?: string }[]
   wait(id: string, timeoutMs: number, caller: string, signal?: AbortSignal): Promise<{ status: string }>
-  kill(id: string, caller: string, reason?: string): unknown
+  kill(id: string, caller: string, reason?: string): 'requested' | 'already-finished'
   readonly events: { subscribe(filter: { owner: string }, listener: (event: { type: string }) => void): () => void }
 }
 /** What the Executor uses of DSH's subagents: joining a worker's subagents that work, its subagents, and releasing them. */
@@ -26,8 +26,26 @@ const DRAIN_LIMIT_MS = 10_000
 /** How long one wait that collects a job's end runs; one that ends with the job running is followed by the next. */
 const COLLECT_WAIT_MS = 10 * 60_000
 
+/** The DSH subagent service methods dsh-superagent needs; a host with an older DSH has some of them missing. */
+const SUBAGENT_METHODS = ['waitForTreeWork', 'listDescendants', 'interrupt'] as const
+/** A host whose DSH subagent service is too old or too different; the health problem names the missing methods. */
+export class UnsupportedDshError extends Error {}
 const registry = (ctx: Context): Jobs | undefined => ctx.get('jobs') as Jobs | undefined
-const subagentsOf = (ctx: Context): Subagents | undefined => ctx.get('subagents') as Subagents | undefined
+/**
+ * The subagent service, or undefined without one. A service missing methods dsh-superagent needs raises a readable error
+ * instead of a TypeError at the first stop.
+ */
+const subagentsOf = (ctx: Context): Subagents | undefined => {
+  const service = ctx.get('subagents') as Record<string, unknown> | undefined
+  if (!service) return undefined
+  const missing = SUBAGENT_METHODS.filter(name => typeof service[name] !== 'function')
+  if (missing.length) throw new UnsupportedDshError(`The DSH subagents service lacks ${missing.join(', ')}; dsh-superagent needs DSH 0.2.2-rc.5 or later.`)
+  return service as unknown as Subagents
+}
+/** What the subagent service is missing, for a startup health problem; undefined when it is present and complete. */
+export function subagentsProblem(ctx: Context): string | undefined {
+  try { subagentsOf(ctx); return undefined } catch (error) { return errorDetail(error) }
+}
 const running = (status: string) => status === 'running' || status === 'stopping'
 /** The jobs the Session owns that run, but those in `except`, such as the ones left to a person. */
 const owned = (jobs: Jobs, sessionId: string, except?: ReadonlySet<string>) =>
@@ -127,8 +145,11 @@ export async function killJobs(ctx: Context, sessionId: string, reason: string, 
   const failures: unknown[] = []
   // The waits start before the kills, so each end counts as collected.
   const collected = live.map(job => jobs!.wait(job.id, KILL_WAIT_MS, sessionId).catch(() => undefined))
-  for (const job of live) try { jobs!.kill(job.id, sessionId, reason) } catch (error) {
-    // A job that ended between the list and the kill is finished work, not a failure to stop it.
+  for (const job of live) try {
+    // DSH reports a job that ended before the kill as its return value, not as an exception.
+    if (jobs!.kill(job.id, sessionId, reason) === 'already-finished') continue
+  } catch (error) {
+    // A removed job's kill rejects; re-read ownership so finished work is not a failure to stop it.
     if (owned(jobs!, sessionId, except).some(item => item.id === job.id)) failures.push(error)
   }
   await Promise.all(collected)
@@ -155,16 +176,35 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
  * returns, which wakes it, so the worker's turn is cancelled after, keeping its inbox when `keepInbox`, and the stop ends
  * with that turn. Its Session still admits subagents.
  */
-export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = false): Promise<void> {
+export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = false,
+  reason = 'worker background work stopped'): Promise<void> {
   const subagents = subagentsOf(ctx)
   if (!subagents) return
-  // The catalog lists every subagent the Session had; one that ended is already gone and treated as a success.
-  const live = (await subagents.listDescendants(agent.id)).filter(child => ctx.agents.get(child.id as SessionId))
+  // The catalog lists the whole subtree; one that ended has no live Agent and is already treated as a success.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), DRAIN_LIMIT_MS)
+  timer.unref?.()
+  let listed: readonly { id: string }[]
+  try {
+    const reading = subagents.listDescendants(agent.id, controller.signal).catch(error => {
+      if (controller.signal.aborted) return [] as readonly { id: string }[]
+      throw error
+    })
+    const page = await until(reading, undefined, DRAIN_LIMIT_MS)
+    // A listing that outlives the stop bounds is abandoned; the stop itself still ends.
+    if (page === false) return
+    listed = page
+  } finally { clearTimeout(timer); controller.abort() }
+  const live = listed.filter(child => ctx.agents.get(child.id as SessionId))
   if (!live.length) return
   try {
-    // Interrupt each live subagent's turn; this stops its work without closing the worker's Session to later subagents.
+    // Interrupt each live subagent's turn; this stops its turn without closing the worker's Session to later subagents.
     for (const child of live) subagents.interrupt(child.id, { kind: 'user' })
+    // Interrupting leaves the child's own shell jobs running: kill them by the child Session id, then wait for the tree.
+    const failures: unknown[] = []
+    for (const child of live) await killJobs(ctx, child.id, reason).catch((error: unknown) => { failures.push(error) })
     await until(subagents.waitForTreeWork(agent), undefined, DRAIN_LIMIT_MS)
+    if (failures.length) throw new AggregateError(failures, `Stopping the shell jobs of the subagents of ${agent.id} failed`)
   }
   finally {
     if (agent.status !== 'idle') cancelled.add(agent)
@@ -181,6 +221,6 @@ export async function stopBackground(ctx: Context, sessionId: string, reason: st
   const failures: unknown[] = []
   await killJobs(ctx, sessionId, reason).catch((error: unknown) => { failures.push(error) })
   const agent = ctx.agents.get(sessionId as SessionId)
-  if (agent) await stopSubagents(ctx, agent, keepInbox).catch((error: unknown) => { failures.push(error) })
+  if (agent) await stopSubagents(ctx, agent, keepInbox, reason).catch((error: unknown) => { failures.push(error) })
   if (failures.length) throw new AggregateError(failures, `Stopping the background work of ${sessionId} failed`)
 }

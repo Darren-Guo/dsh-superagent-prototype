@@ -30,7 +30,7 @@ export async function initializeRoleModel(ctx: Context, agent: Agent, model: Rol
       }, { prepend: true }),
       agent.ctx.on('agent/request', async (_payload, next) => {
         const result = await next()
-        if (!assembled) return result
+        if (!initial || !assembled) return result
         const { reasoningEffort: _inherited, ...rest } = result
         return { ...rest, ...assembled }
       }, { prepend: true }),

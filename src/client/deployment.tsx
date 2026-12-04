@@ -49,8 +49,8 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   const github = githubAccountsOf(accounts)
   // The Deployment page's main problem is setup's own failure; a refused registration is only a hint here.
   const problem = setup.deploymentProblem
-  // Remote browsers (`memory` mode) are read-only; `unavailable` indicates `dsh-superagent` is still starting.
-  const readOnlyHint = !form ? t('deploymentNoForms') : snapshot?.mode === 'memory' ? t('deploymentReadOnly')
+  // A Host document that refuses writes is read-only; `unavailable` indicates `dsh-superagent` is still starting.
+  const readOnlyHint = !form ? t('deploymentNoForms') : snapshot !== undefined && !snapshot.writable ? t('deploymentReadOnly')
     : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
     : !editable ? t('deploymentReadOnly') : undefined
   const limit = (key: typeof MACHINE_LIMITS[number], label: string) => <Field label={label}>

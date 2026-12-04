@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { expect, it, vi } from 'vitest'
-import { errorDetail, killJobs, stopBackground, stopSubagents, untilQuiet } from '../src/executor/background.ts'
+import { errorDetail, killJobs, stopBackground, stopSubagents, subagentsProblem, untilQuiet } from '../src/executor/background.ts'
 import { jobRegistry } from './fixtures/host.ts'
 
 /**
@@ -115,4 +115,39 @@ it('reports a kill failure that leaves its job running, with the cause readable'
   expect(error).toBeInstanceOf(AggregateError)
   expect(errorDetail(error)).toContain('No such process')
   expect(errorDetail(error)).toContain('Killing the shell jobs of worker-t1 failed')
+})
+
+it('treats a kill that already finished as stopped', async () => {
+  const { ctx, jobs } = setup(async () => false)
+  const id = jobs.run('worker-t1')
+  jobs.service.kill.mockImplementationOnce(() => { jobs.end(id); return 'already-finished' })
+  await expect(killJobs(ctx, 'worker-t1', 'ticket ended')).resolves.toBeUndefined()
+})
+
+it('bounds a subagent catalog read with the stop timeout and passes it a signal', async () => {
+  const { ctx, agent, subagents } = setup(async () => false)
+  let seen: AbortSignal | undefined
+  subagents.listDescendants.mockImplementation(((_id: string, signal?: AbortSignal) => {
+    seen = signal
+    return new Promise(() => {})
+  }) as never)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const stopping = stopSubagents(ctx, agent)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(stopping).resolves.toBeUndefined()
+  } finally { vi.useRealTimers() }
+  expect(seen).toBeInstanceOf(AbortSignal)
+  expect(seen!.aborted).toBe(true)
+})
+
+it('reports the subagent methods an older DSH service lacks', () => {
+  const old = { listDescendants: () => [] }
+  const ctx = { get: (name: string) => name === 'subagents' ? old : undefined } as unknown as Context
+  expect(subagentsProblem(ctx)).toContain('waitForTreeWork')
+  expect(subagentsProblem(ctx)).toContain('interrupt')
+  const complete = setup(async () => false)
+  expect(subagentsProblem(complete.ctx)).toBeUndefined()
+  const none = { get: () => undefined } as unknown as Context
+  expect(subagentsProblem(none)).toBeUndefined()
 })

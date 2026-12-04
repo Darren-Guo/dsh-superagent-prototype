@@ -69,6 +69,7 @@ export function jobRegistry(owner: (sessionId: string) => FakeAgent | undefined 
     list: vi.fn((caller: string) => [...jobs.values()].filter(job => job.owner === caller)),
     // A wait ends with the job, or fails once its signal aborts, which leaves the job's end uncollected.
     wait: vi.fn((id: string, _timeoutMs: number, _caller: string, signal?: AbortSignal) => new Promise<Job>((resolve, reject) => {
+      if (!['running', 'stopping'].includes(jobs.get(id)!.status)) { resolve({ ...jobs.get(id)! }); return }
       const wake = (job: Job) => { signal?.removeEventListener('abort', abort); resolve(job) }
       const abort = () => { waits.set(id, (waits.get(id) ?? []).filter(item => item !== wake)); reject(new Error('wait aborted')) }
       waits.set(id, [...waits.get(id) ?? [], wake])
@@ -87,39 +88,53 @@ export function jobRegistry(owner: (sessionId: string) => FakeAgent | undefined 
 }
 
 /**
- * DSH's subagents as the Executor uses them. `spawn` starts a child of a Session, an agent while it lives, which a drain of
- * the Session's descendants refuses from then on; `settle` ends one, whose end wakes its idle parent or steers a running one
- * before a wait for the parent's children returns. Releasing or interrupting a child settles it; a drain of descendants
- * injects their ends. The catalog lists every child a Session had.
+ * DSH's subagents as the Executor uses them. `spawn` starts a child of a Session, an agent while it lives; `interrupt` cancels
+ * its current turn but keeps it and its Session alive, as DSH's interrupt does; `settle` ends it, whose end wakes its idle
+ * parent or steers a running one. `waitForTreeWork` waits for every live descendant to be idle, and `listDescendants` walks
+ * the parent catalogs recursively.
  */
 export function subagentRuntime(agents: Map<string, FakeAgent>) {
-  const children = new Map<string, { parent: string; live: boolean; settled: PromiseWithResolvers<void> }>()
-  const closed = new Set<string>()
+  const children = new Map<string, { parent: string; live: boolean; idle: PromiseWithResolvers<void> }>()
   const settle = (id: string, wake = true) => {
     const child = children.get(id)
     if (!child?.live) return
     child.live = false
+    child.idle.resolve()
     agents.delete(id)
     const parent = agents.get(child.parent), ended = notice(`settled-${id}`, `Subagent ${id} settled`)
     if (!wake) parent?.inject(ended)
     else if (parent?.status === 'idle') parent.followup(ended)
     else parent?.steer(ended)
-    child.settled.resolve()
+  }
+  const descendants = (root: string): string[] => {
+    const found: string[] = [], queue = [root]
+    while (queue.length) {
+      const parent = queue.shift()!
+      for (const [id, child] of children) if (child.parent === parent) { found.push(id); queue.push(id) }
+    }
+    return found
   }
   const service = {
-    // DSH's real names: join tree work, list the catalog's descendants, and interrupt a live child's turn.
+    // DSH's real names: join tree work, list the catalog's descendants recursively, interrupt a live child's turn.
     waitForTreeWork: vi.fn(async (parent: { id: string }) => {
-      const live = [...children.values()].filter(child => child.parent === parent.id && child.live)
-      await Promise.all(live.map(child => child.settled.promise))
-      return live.length > 0
+      const live = descendants(parent.id).filter(id => children.get(id)!.live)
+      const observed = live.some(id => agents.get(id)?.status !== 'idle')
+      await Promise.all(live.map(id => children.get(id)!.idle.promise))
+      return observed
     }),
-    listDescendants: vi.fn(async (id: string) => [...children].filter(([, child]) => child.parent === id).map(([childId]) => ({ id: childId }))),
-    interrupt: vi.fn((id: string, _authority: { kind: 'user' }) => { settle(id) }),
+    listDescendants: vi.fn(async (root: string) => descendants(root).map(id => ({ id }))),
+    interrupt: vi.fn((id: string, _authority: { kind: 'user' }) => {
+      const child = children.get(id)
+      if (!child?.live) return
+      child.idle.resolve()
+      const agent = agents.get(id)
+      if (agent) agent.status = 'idle'
+    }),
   }
-  const spawn = (parent: string) => {
-    if (closed.has(parent)) throw new Error('DRAINING: the Session admits no new subagents')
-    const id = `child-${children.size + 1}`
-    children.set(id, { parent, live: true, settled: Promise.withResolvers<void>() })
+  const spawn = (parent: string, name?: string) => {
+    const id = name ?? `child-${children.size + 1}`
+    const idle = Promise.withResolvers<void>()
+    children.set(id, { parent, live: true, idle })
     agents.set(id, { id, status: 'running', session: { header: { parentSession: parent } } } as never)
     return id
   }
@@ -237,7 +252,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: Start
     }),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault), rename: vi.fn(async () => {}),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
-    inspect: vi.fn(async () => ({ events: [] })),
+    events: vi.fn(async () => ({ records: [], hasMore: false, cursor: 0 })),
   }
   const reader = { read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} }
   const persistence = { flush: vi.fn(async () => {}), open: vi.fn(async () => reader) }

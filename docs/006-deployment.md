@@ -74,14 +74,14 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+npm install -g @deepseek-ai/dsh@0.3.0-rc.1
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm install && pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null
 dsh plugin --profile superagent add "link:$PWD"
 ```
 
-The pinned version above is public and matches `engines.dsh` (`^0.2.2-rc.5`); a later 0.2.x within that range also works. An older host (0.2.1 or earlier) lacks the subagent API (`waitForTreeWork`, `listDescendants`, `interrupt`) this build calls: it is refused at startup with a `worker` health problem naming the missing methods, so upgrade DSH instead of downgrading the plugin.
+The pinned version above is public and matches `engines.dsh` (`^0.3.0-rc.1`); a later 0.3.x within that range also works. A 0.2.x host is refused at startup: it has no `modelController` service, which this build injects for the model catalog, and its client runtime is React 18 while the panel is built against React 19. Upgrade DSH rather than downgrading the plugin.
 
 The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
 

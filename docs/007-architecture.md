@@ -1,6 +1,6 @@
 # 007 Architecture
 
-This is the developer guide to the implementation. It maps the concepts in [001 Domain model](001-domain.md) through [006 Deployment](006-deployment.md) to classes, interfaces and files. Start with the runtime and Engine, then use the module and test tables as a code index. The implementation supports DeepSeek Harness `^0.2.2-rc.5` and its `@deepseek-ai/dsh-*` packages; where this guide names a DeepSeek Harness service method, that version's `.d.ts` is the reference.
+This is the developer guide to the implementation. It maps the concepts in [001 Domain model](001-domain.md) through [006 Deployment](006-deployment.md) to classes, interfaces and files. Start with the runtime and Engine, then use the module and test tables as a code index. The implementation supports DeepSeek Harness `^0.3.0-rc.1` and its `@deepseek-ai/dsh-*` packages; where this guide names a DeepSeek Harness service method, that version's `.d.ts` is the reference.
 
 ## Core classes and glue
 

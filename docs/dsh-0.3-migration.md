@@ -23,7 +23,7 @@
 | Node | `^24.22.3 \|\| >=26.13.1` | 指南 `node-24-22-3`；桌面应用自带 24.22.3 运行时，开发与 CI 要单独满足 |
 | 插件用到的 DSH 包 | 29 个 specifier；运行时值导入只来自 4 个包：`cordis` 的 `Service`、`dsh-llm` 的 `MessageId`/`ReasoningEffortId`/`freezeMessage`、`dsh-scope` 的 `scopeParentOf`、`schemastery` 的默认导出 | `grep -rn "^import .*@deepseek-ai" src`（见附录 B） |
 
-版本选择按 `dsh-upgrade-plugin` 技能的规则：`engines.dsh` 用运行版本作下界，保留预发布后缀，即 `^0.3.0-rc.1`。它接受 `0.3.0-rc.1`、`0.3.0-rc.2` 与 `0.3.0`，不接受 `0.3.1` 与 `0.4.0`。
+版本选择按 `dsh-upgrade-plugin` 技能的规则：`engines.dsh` 用运行版本作下界，保留预发布后缀，即 `^0.3.0-rc.1`。它接受 `0.3.0-rc.1` 起的全部 `0.3.x`（含 `0.3.1` 这类后续补丁版），不接受 `0.4.0` 及其预发布。宿主的版本检查用 `semver.satisfies(version, range, { includePrerelease: true })`（app.asar 的 `dsh-app-boot/lib/index.js` 中 `satisfies`），所以 `0.3.1` 落在 `^0.3.0-rc.1` 内。
 
 ## 2. 插件面清单
 
@@ -363,3 +363,13 @@ grep -rhoE "from '@deepseek-ai/[^']+'" src | sort | uniq -c
 #   applyPatch 默认跟随 edit            dsh-tool-fs/lib/index.js:2226
 #   JSONL 会话根                        dsh-base/cordis.patch.yml:145
 ```
+
+## 11. 实施结果（2026-12-14）
+
+迁移已按第 7 节四批落地，`guozhongkai/local-mode` 上的提交从 `b3b383c` 到 `4cf9b27` 五笔：依赖与服务面（`b3b383c`）、worker 预设 `applyPatch: false`（`bedcebb`）、React 19 面板（`0b63453`）、docs 的 0.3 要求（`b0f09f4`）、测试与夹具类型面（`4cf9b27`）。GitHub 模式的三个断言文件（`tests/deployment.spec.ts`、`tests/environment.spec.ts`、`tests/prompts.spec.ts`）零改动。
+
+验证数字：`node node_modules/typescript/bin/tsc --noEmit` 无输出；`node node_modules/vitest/vitest.mjs run` 68 个文件 1301 条绿；`node node_modules/tsdown/dist/run.mjs` 11 files / 738.37 kB。批审批次 3 的独立评审判定 PASS，唯一 P2 是本文第 1 节的版本区间表述，已改。
+
+真机验收跑在 0.3.0-rc.1 上：独立 profile `superagent-local`（3083）里，主会话收到需求后调 `orchestrator_request` 建工单，worker 在票据分支只改 README 一行，`51eea9b` 推入 hub（作者 `Local Bot <bot@local>`），人工按六项检查核对后快进上游 `main`。
+
+实现期发现一件与本次改动无关、但会挡住验收的事实：0.3 的归档门禁（app.asar 的 `dsh-api-session-controller/src/archived-session-gate.ts`）对已归档会话的每一步直接 `reject`，`dsh-agent-loop/src/agent.ts:337` 把它记成 `turn/end { kind: 'blocked' }`，主会话因此连续空转、工单一直不建。旧主会话正是归档状态。处置办法：停服务，把 `stateDir/orchestrator.sqlite` 的 `kv` 表 `master-id` 改成新的 `orchestrator-<32 位十六进制>`，再启动，插件会建一个未归档的新主会话。第 8 节的桌面端验收里如果面板点了没反应，先按这一条排查。

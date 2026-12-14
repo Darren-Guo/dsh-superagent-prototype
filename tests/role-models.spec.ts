@@ -2,18 +2,29 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { AgentModel, agentEvents, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { initializeRoleModel } from '../src/app/role-models.ts'
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
 async function fixture() {
-  const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)
+  const ctx = new Context(); contexts.push(ctx)
+  // 0.3's SystemPrompt registers its committed-sections projection on activation; this test never assembles for a Session.
+  ctx.reflect.provide('sessionProjections', { register: async () => ({ stateOf: () => ({ sections: [], complete: false, needsRebuild: false }), dispose() {} }) })
+  await ctx.plugin(SystemPrompt)
   const resolve = vi.fn(async value => value)
   const flush = vi.fn(async () => {})
   ctx.reflect.provide('llm', { resolveCallConfig: resolve })
   ctx.reflect.provide('sessionPersistence', { flush })
-  const session = Session.create(SessionId('role-model'))
+  // Only the event log matters here: append a selection, then read the events back as DSH's own Session does.
+  const events: { type: string, seq: number, time: number, data: unknown }[] = []
+  const session = {
+    id: SessionId('role-model'),
+    header: { id: SessionId('role-model') },
+    append(type: string, data: unknown) { events.push({ type, seq: events.length, time: Date.now(), data }) },
+    snapshotEvents: () => events,
+    requestHeader: () => events.findLast(event => event.type === 'request/header')?.data as { config: ModelSelection } | undefined,
+  } as unknown as Agent['session']
   const agent = { ctx, session } as Agent
   // DSH's AgentModel-owned projection: a recorded request header is the last used choice, a selection waits as the next one.
   const state: { lastUsed: ModelSelection | null; pending: ModelSelection | null } = { lastUsed: null, pending: null }

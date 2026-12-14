@@ -1,5 +1,6 @@
 /** Session tool registration, role-scoped resource reads, and routing/settings tool contracts. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { TICKET_STATES } from '../src/app/cards.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { UserError } from '../src/core/index.ts'
@@ -45,7 +46,7 @@ it('reads the lists, a ticket, a decision, the settings, the prompts and the mod
   const skills = { built_in: ['dsh-superagent-feishu', 'dsh-superagent-github'], team: [] }
   expect(await read('prompts')).toMatchObject({ revision: 0, read: 'prompts/0', skills, items: [expect.objectContaining({ revision: 0 })], next_offset: null })
   const models = [{ id: 'm1', name: 'One' }, { id: 'm2', name: 'Two' }]
-  const catalog = { default: { provider: 'p', model: 'm1' }, groups: [{ id: 'p', name: 'Provider', models }], failures: [] }
+  const catalog: ModelCatalog = { default: { provider: 'p', model: 'm1' }, routableProviders: ['p'], groups: [{ id: 'p', name: 'Provider', models }], failures: [] }
   Object.assign(h.modelController, { catalog: vi.fn(async () => catalog) })
   expect(await read('models')).toMatchObject({ providers: [{ id: 'p', count: 2, read: 'models/p' }], roles: expect.any(Object) })
   expect(await read('models/p', { limit: 1 })).toEqual({ items: [models[0]], next_offset: 1 })

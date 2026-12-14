@@ -215,7 +215,7 @@
 - devDependencies：24 个 `@deepseek-ai/dsh*` 从 `0.2.2-rc.5` 升到 `0.3.0-rc.1`（peer 里是 21 个，不含仅 dev 的 `dsh-client-ui-plugin-manager`、`dsh-settings`、`dsh-subagent` 三个）；`@deepseek-ai/cordis` 从 `4.1.0` 升到 `4.2.0`；`@deepseek-ai/schemastery` 从 `3.19.0` 升到 `3.20.0`；新增 `@deepseek-ai/dsh-api-settings-controller: 0.3.0-rc.1`（`ModelCatalog` 与 `modelController`）。
 - peerDependencies：同一组包改 `^0.3.0-rc.1`，cordis `4.2.0`，schemastery `3.20.0`；新增 `@deepseek-ai/dsh-api-settings-controller: ^0.3.0-rc.1`。
 - React：`react`/`react-dom` 从 `18.3.1` 升到 `19.3.1`（或 `^19.3.1`），`@types/react` 到 `~19.3`，`@types/react-dom` 到 `~19.3`。`tsdown.config.ts` 已把 React 设为 external，不需要改构建配置。
-- `@types/node` 升到 `^24.22.3`，与 `engines.node` 的下界一致。
+- `@types/node` 升到 `^24.19.5`。npm 上没有 24.22.3（24.x 最高 24.19.5），`engines.node` 的下界 24.22.3 只能靠发布版本满足；types 只影响类型面，所以按实际可装的值取，不追 `engines` 的字符串。
 - 不再存在的包：`@deepseek-ai/dsh-tool-executor-native` 在 0.3 已不存在；插件没有直接 import 它，两个预设里也没有这一行，无需处理。若实现时看到旧锁文件里有它，按 `pnpm install` 结果删除。
 - 锁文件：`pnpm-lock.yaml` 整体重算；不在设计阶段跑 `pnpm install`。
 

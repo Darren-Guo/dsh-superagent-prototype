@@ -18,6 +18,8 @@ async function fixture() {
   ctx.reflect.provide('sessionPersistence', { flush })
   // Only the event log matters here: append a selection, then read the events back as DSH's own Session does.
   const events: { type: string, seq: number, time: number, data: unknown }[] = []
+  // 0.3 exports Session as a type only; a concrete instance needs dsh-session-store, which this fixture does not
+  // depend on. The event log is the whole of Session this test exercises, so the cast is deliberate and narrow.
   const session = {
     id: SessionId('role-model'),
     header: { id: SessionId('role-model') },

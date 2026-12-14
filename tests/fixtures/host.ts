@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { vi, type Mock } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { Runtime } from '../../src/app/runtime.ts'
 import type { DeploymentMode } from '../../src/deployment.ts'
 import { Store } from '../../src/app/store.ts'
@@ -261,7 +262,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: Start
   const webServer = { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }
   const jobs = jobRegistry(id => agents.get(id))
   const subagents = subagentRuntime(agents)
-  const modelController = { catalog: vi.fn(async () => ({ default: { provider: 'p', model: 'm' }, groups: [], failures: [] })) }
+  const catalog: ModelCatalog = { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }
+  const modelController = { catalog: vi.fn(async () => catalog) }
   const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value) }, sessionController: controller, modelController,
     sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
     jobs: jobs.service,
